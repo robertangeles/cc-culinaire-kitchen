@@ -5,6 +5,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added (the production server refuses to start while a migration is unapplied)
+
+Server only. No migration, no new permission, no new dependency, no web or phone change.
+
+- **Before it listens, a production server** (`NODE_ENV=production` or `APP_ENV=prod`) compares the migrations in `src/migrations` with the rows in `schema_migrations`. If any is missing it logs one error naming them and the command that applies them (`APP_ENV=prod pnpm --filter @culinaire/server exec tsx src/scripts/migrate.ts`), then exits with code 1, so the platform keeps serving the previous release. Apply the migrations, then redeploy or restart.
+- **Development, tests, CI and the end-to-end run are unaffected**: the check runs only in a production process. A database the check cannot read logs a warning and start-up carries on, as it already does for the other start-up reads. There is no bypass switch.
+
 ### Added (the Bench refuses a message that contains a listed term)
 
 Server, web, phone and shared. No migration, no new permission, no new dependency. Older app versions keep working: an unknown error code shows their generic failure.

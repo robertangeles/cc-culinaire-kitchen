@@ -45,6 +45,9 @@ import { hydrateEnvFromCredentials } from "./services/credentialService.js";
 import { ensureEncryptionKey, ensurePiiKeys } from "./utils/crypto.js";
 import { brainRouter } from "./routes/brain.js";
 import { startScheduler } from "./scheduler.js";
+import { db } from "./db/index.js";
+import { migrations } from "./migrations/index.js";
+import { migrationsAllowStart } from "./migrations/bootCheck.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -366,7 +369,12 @@ ensurePiiKeys();
 // Fail fast at boot if the feedback inbox isn't configured — silently
 // dropping feedback emails would be worse than refusing to start.
 assertFeedbackEmailConfig();
-hydrateEnvFromCredentials().then(() => {
+hydrateEnvFromCredentials()
+  .then(async () => {
+    // Production only: exit before listening when the database lacks a migration this code needs.
+    if (!(await migrationsAllowStart(db, migrations, log))) process.exit(1);
+  })
+  .then(() => {
   recoverStaleDocuments()
     .then((count) => {
       if (count > 0) log.info({ count }, "Recovered stale knowledge documents");
