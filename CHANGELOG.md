@@ -5,6 +5,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed (a person assigned to one location can no longer reach another location of the organisation)
+
+Server only. No migration, no new permission, no new dependency. The request and response shapes are unchanged, so the web app and installed phone apps keep working; org admins, `inventory:hq` holders and people with a single location see no difference. These close the gaps the earlier location-scoping work (mobile Wave 0, below) left open.
+
+- **Purchase orders addressed by id** (read, update, submit, approve, cancel, clone, email, receive lines) answer 403 `LOCATION_NOT_ALLOWED` when the order's location is not one the caller can use, not only for a `purchasing:receive`-only holder. The list with no `storeLocationId` shows the locations the caller can use, not the whole organisation. An unknown order still answers 404.
+- **Stock-take session routes** (`/api/inventory/stock-takes/:id/...`) answer 403 `LOCATION_NOT_ALLOWED` for a session at a location the caller cannot use.
+- **Copy activation** (`POST .../locations/:locId/copy-activation`) checks the body's `sourceLocationId` as well as the target: 403 `LOCATION_NOT_ALLOWED` for a source the caller cannot use.
+- **Waste and prep team views** list colleagues' records at the caller's locations only; a record saved with no location still shows to organisation members. A prep history asked for one `storeLocationId` answers 403 `LOCATION_NOT_ALLOWED` when the caller cannot use it.
+
 ### Added (the Bench refuses a message that contains a listed term)
 
 Server, web, phone and shared. No migration, no new permission, no new dependency. Older app versions keep working: an unknown error code shows their generic failure.
