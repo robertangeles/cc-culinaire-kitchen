@@ -17,7 +17,8 @@ import { AppError } from "../utils/appError.js";
 import { insertOnce, settleDelete } from "../utils/retrySafe.js";
 import { dayBounds } from "../utils/dateRange.js";
 import { getUserOrgContext, type OrgContext } from "./orgContextService.js";
-import { getUserLocationContext } from "./locationContextService.js";
+import { getUserLocationContext, teamLocationFilter } from "./locationContextService.js";
+import type { TokenPayload } from "./authService.js";
 import { generateStructured } from "./aiService.js";
 import { recordOpsEvent } from "./brainCaptureService.js";
 
@@ -162,24 +163,23 @@ export async function logWaste(
 // getWasteLogs
 // ---------------------------------------------------------------------------
 
+/** `team` (the caller) asks for the team view: org members' entries at locations the caller may use. */
 export async function getWasteLogs(
   userId: number,
-  opts: { limit?: number; offset?: number; startDate?: string; endDate?: string; teamView?: boolean; storeLocationId?: string } = {},
+  opts: { limit?: number; offset?: number; startDate?: string; endDate?: string; team?: TokenPayload; storeLocationId?: string } = {},
 ): Promise<{ data: WasteLogRow[]; total: number }> {
   const limit = opts.limit ?? 50;
   const offset = opts.offset ?? 0;
 
   let orgCtx: OrgContext | null = null;
-  if (opts.teamView) {
+  if (opts.team) {
     orgCtx = await getUserOrgContext(userId);
   }
 
-  // If teamView and user has an org, filter by all org member userIds
-  const userFilter = opts.teamView && orgCtx && orgCtx.orgIds.length > 0
-    ? inArray(wasteLog.userId, orgCtx.orgMemberUserIds)
-    : eq(wasteLog.userId, userId);
-
-  const conditions = [userFilter];
+  // Team view: every org member's entries, at the caller's locations only
+  const conditions = opts.team && orgCtx && orgCtx.orgIds.length > 0
+    ? [inArray(wasteLog.userId, orgCtx.orgMemberUserIds), await teamLocationFilter(opts.team, wasteLog.storeLocationId)]
+    : [eq(wasteLog.userId, userId)];
   if (opts.storeLocationId) conditions.push(eq(wasteLog.storeLocationId, opts.storeLocationId));
   if (opts.startDate) conditions.push(gte(wasteLog.loggedAt, dayBounds(opts.startDate).start));
   if (opts.endDate) conditions.push(lte(wasteLog.loggedAt, dayBounds(opts.endDate).end));
@@ -267,17 +267,18 @@ export async function deleteWasteLog(
 // getWasteSummary
 // ---------------------------------------------------------------------------
 
+/** `team` (the caller) asks for the team view, as in {@link getWasteLogs}. */
 export async function getWasteSummary(
   userId: number,
   startDate: string,
   endDate: string,
-  teamView?: boolean,
+  team?: TokenPayload,
 ): Promise<WasteSummary> {
   let userFilter;
-  if (teamView) {
+  if (team) {
     const orgCtx = await getUserOrgContext(userId);
     userFilter = orgCtx.orgIds.length > 0
-      ? inArray(wasteLog.userId, orgCtx.orgMemberUserIds)
+      ? and(inArray(wasteLog.userId, orgCtx.orgMemberUserIds), await teamLocationFilter(team, wasteLog.storeLocationId))
       : eq(wasteLog.userId, userId);
   } else {
     userFilter = eq(wasteLog.userId, userId);

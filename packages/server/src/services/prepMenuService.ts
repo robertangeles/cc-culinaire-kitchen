@@ -17,7 +17,8 @@ import { classificationPrepWeight } from "@culinaire/shared";
 import { getUserOrgContext } from "./orgContextService.js";
 import { computeSuggestedSelections } from "./prepMath.js";
 import { parseTimeToMinutes } from "./prepErrors.js";
-import { canManageSession, canWorkSession } from "./prepAccess.js";
+import { canManageSession, canReadSession } from "./prepAccess.js";
+import { teamLocationFilter } from "./locationContextService.js";
 import { menuReadable, resolveMenuScope } from "./menuAccess.js";
 import { AppError } from "../utils/appError.js";
 import type { TokenPayload } from "./authService.js";
@@ -264,14 +265,7 @@ export async function getSelections(
   teamView?: boolean,
 ): Promise<MenuSelectionRow[]> {
   const [session] = await db.select().from(prepSession).where(eq(prepSession.prepSessionId, sessionId));
-  if (!session) return [];
-
-  let allowed = false;
-  if (teamView) {
-    const orgCtx = await getUserOrgContext(user.sub);
-    allowed = orgCtx.orgMemberUserIds.includes(session.userId);
-  }
-  if (!allowed && !(await canWorkSession(user, session))) return [];
+  if (!session || !(await canReadSession(user, session, teamView))) return [];
 
   const rows = await db
     .select()
@@ -285,19 +279,17 @@ export async function getSelections(
 // getPreviousSelections — get most recent session's selections for quick re-use
 // ---------------------------------------------------------------------------
 
-/** Returns the most recent session's selections for quick re-use. */
+/** Returns the most recent session's selections for quick re-use (team view: org members' sessions at the user's locations). */
 export async function getPreviousSelections(
-  userId: number,
+  user: TokenPayload,
   teamView?: boolean,
 ): Promise<MenuSelectionRow[]> {
   let userFilter;
   if (teamView) {
-    const orgCtx = await getUserOrgContext(userId);
-    userFilter = orgCtx.orgMemberUserIds.length > 0
-      ? inArray(prepSession.userId, orgCtx.orgMemberUserIds)
-      : eq(prepSession.userId, userId);
+    const orgCtx = await getUserOrgContext(user.sub);
+    userFilter = and(inArray(prepSession.userId, orgCtx.orgMemberUserIds), await teamLocationFilter(user, prepSession.storeLocationId));
   } else {
-    userFilter = eq(prepSession.userId, userId);
+    userFilter = eq(prepSession.userId, user.sub);
   }
 
   const recentSessions = await db
