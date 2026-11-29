@@ -54,7 +54,7 @@ const ListPOsQuerySchema = z.object({
 
 // ─── Helpers ──────────────────────────────────────────────────────
 
-/** A receiving-only user (no `inventory:count`) is confined to the receiving queue of the locations they can use. */
+/** A receiving-only user (no `inventory:count`) is confined to the receiving queue. */
 function isReceivingOnly(req: Request): boolean {
   return !hasPermission(req.user!, "inventory:count");
 }

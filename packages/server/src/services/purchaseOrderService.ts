@@ -74,7 +74,7 @@ export interface ListPOOpts {
   /** Any of these statuses. Omitted = every status (the web's plain call). */
   statuses?: string[];
   storeLocationId?: string;
-  /** Only these locations (a receiving-only caller's own). Omitted = every location of the organisation. */
+  /** Only these locations (the ones the caller may use). Omitted = every location of the organisation. */
   storeLocationIds?: string[];
   limit?: number;
   offset?: number;
