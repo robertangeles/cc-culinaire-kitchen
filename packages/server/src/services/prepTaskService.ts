@@ -21,9 +21,9 @@ import {
 } from "../db/schema.js";
 import { eq, desc, sql, and, inArray } from "drizzle-orm";
 import { getUserOrgContext } from "./orgContextService.js";
-import { assertLocationAccess } from "./locationContextService.js";
+import { assertLocationAccess, teamLocationFilter } from "./locationContextService.js";
 import type { TokenPayload } from "./authService.js";
-import { canManageSession, canWorkSession } from "./prepAccess.js";
+import { canManageSession, canReadSession, canWorkSession } from "./prepAccess.js";
 import { menuReadable, resolveMenuScope } from "./menuAccess.js";
 import { AppError } from "../utils/appError.js";
 import { insertOnce } from "../utils/retrySafe.js";
@@ -493,17 +493,16 @@ export async function getTodaySession(
     await assertLocationAccess(user, storeLocationId);
     conditions.push(eq(prepSession.prepDate, date), eq(prepSession.storeLocationId, storeLocationId));
   } else {
-    let userFilter;
     if (teamView) {
       const orgCtx = await getUserOrgContext(userId);
-      userFilter = orgCtx.orgMemberUserIds.length > 0
-        ? inArray(prepSession.userId, orgCtx.orgMemberUserIds)
-        : eq(prepSession.userId, userId);
+      conditions.push(inArray(prepSession.userId, orgCtx.orgMemberUserIds), await teamLocationFilter(user, prepSession.storeLocationId));
     } else {
-      userFilter = eq(prepSession.userId, userId);
+      conditions.push(eq(prepSession.userId, userId));
     }
-    conditions.push(userFilter);
-    if (storeLocationId) conditions.push(eq(prepSession.storeLocationId, storeLocationId));
+    if (storeLocationId) {
+      await assertLocationAccess(user, storeLocationId);
+      conditions.push(eq(prepSession.storeLocationId, storeLocationId));
+    }
   }
 
   const existing = await db
@@ -530,7 +529,7 @@ export async function getTodaySession(
 // getPrepSession
 // ---------------------------------------------------------------------------
 
-/** Returns a prep session by ID: your own, a colleague's at a location you work at, or (team view) any in your organisation. */
+/** Returns a prep session by ID: your own, a colleague's at a location you work at, or (team view) a colleague's saved with no location. */
 export async function getPrepSession(
   sessionId: string,
   user: TokenPayload,
@@ -546,17 +545,6 @@ export async function getPrepSession(
     .orderBy(desc(prepTask.priorityScore));
 
   return { session: toSessionRow(session), tasks: tasks.map(toTaskRow) };
-}
-
-async function canReadSession(
-  user: TokenPayload,
-  session: typeof prepSession.$inferSelect,
-  teamView?: boolean,
-): Promise<boolean> {
-  if (await canWorkSession(user, session)) return true;
-  if (!teamView) return false;
-  const orgCtx = await getUserOrgContext(user.sub);
-  return orgCtx.orgMemberUserIds.includes(session.userId);
 }
 
 // ---------------------------------------------------------------------------
@@ -723,35 +711,21 @@ export async function getIngredientCrossUsage(
   user: TokenPayload,
   teamView?: boolean,
 ): Promise<CrossUsageRow[]> {
-  const userId = user.sub;
-  let sessionFilter;
-  if (teamView && userId) {
-    const orgCtx = await getUserOrgContext(userId);
-    if (orgCtx.orgMemberUserIds.length > 0) {
-      const [reqSession] = await db
-        .select({ prepDate: prepSession.prepDate })
-        .from(prepSession)
-        .where(eq(prepSession.prepSessionId, sessionId));
-      if (reqSession) {
-        const orgSessions = await db
-          .select({ prepSessionId: prepSession.prepSessionId })
-          .from(prepSession)
-          .where(and(
-            inArray(prepSession.userId, orgCtx.orgMemberUserIds),
-            eq(prepSession.prepDate, reqSession.prepDate),
-          ));
-        const orgSessionIds = orgSessions.map((s) => s.prepSessionId);
-        sessionFilter = inArray(ingredientCrossUsage.prepSessionId, orgSessionIds.length > 0 ? orgSessionIds : [sessionId]);
-      } else {
-        sessionFilter = eq(ingredientCrossUsage.prepSessionId, sessionId);
-      }
-    } else {
-      sessionFilter = eq(ingredientCrossUsage.prepSessionId, sessionId);
-    }
-  } else {
-    const [session] = await db.select().from(prepSession).where(eq(prepSession.prepSessionId, sessionId));
-    if (!session || !(await canWorkSession(user, session))) return [];
-    sessionFilter = eq(ingredientCrossUsage.prepSessionId, sessionId);
+  const [session] = await db.select().from(prepSession).where(eq(prepSession.prepSessionId, sessionId));
+  if (!session || !(await canReadSession(user, session, teamView))) return [];
+  let sessionFilter = eq(ingredientCrossUsage.prepSessionId, sessionId);
+  if (teamView) {
+    // The team's sessions that day, at the caller's locations only.
+    const orgCtx = await getUserOrgContext(user.sub);
+    const orgSessions = await db
+      .select({ prepSessionId: prepSession.prepSessionId })
+      .from(prepSession)
+      .where(and(
+        inArray(prepSession.userId, orgCtx.orgMemberUserIds),
+        eq(prepSession.prepDate, session.prepDate),
+        await teamLocationFilter(user, prepSession.storeLocationId),
+      ));
+    sessionFilter = inArray(ingredientCrossUsage.prepSessionId, [sessionId, ...orgSessions.map((s) => s.prepSessionId)]);
   }
 
   const rows = await db
@@ -774,25 +748,24 @@ export async function getIngredientCrossUsage(
 // getSessionHistory
 // ---------------------------------------------------------------------------
 
-/** Returns paginated prep session history for the given user. */
+/** Returns paginated prep session history for the given user (team view: org members' sessions at the user's locations). */
 export async function getSessionHistory(
-  userId: number,
+  user: TokenPayload,
   limit: number = 20,
   teamView?: boolean,
   storeLocationId?: string,
 ): Promise<PrepSessionRow[]> {
-  let userFilter;
+  const conditions = [];
   if (teamView) {
-    const orgCtx = await getUserOrgContext(userId);
-    userFilter = orgCtx.orgMemberUserIds.length > 0
-      ? inArray(prepSession.userId, orgCtx.orgMemberUserIds)
-      : eq(prepSession.userId, userId);
+    const orgCtx = await getUserOrgContext(user.sub);
+    conditions.push(inArray(prepSession.userId, orgCtx.orgMemberUserIds), await teamLocationFilter(user, prepSession.storeLocationId));
   } else {
-    userFilter = eq(prepSession.userId, userId);
+    conditions.push(eq(prepSession.userId, user.sub));
   }
-
-  const conditions = [userFilter];
-  if (storeLocationId) conditions.push(eq(prepSession.storeLocationId, storeLocationId));
+  if (storeLocationId) {
+    await assertLocationAccess(user, storeLocationId);
+    conditions.push(eq(prepSession.storeLocationId, storeLocationId));
+  }
 
   const rows = await db
     .select()

@@ -113,7 +113,7 @@ export async function handleGetWasteLogs(req: Request, res: Response) {
     throw new AppError(403, "FORBIDDEN", "Team waste needs the waste reports permission");
   }
   if (storeLocationId) await assertLocationAccess(req.user!, storeLocationId);
-  const result = await getWasteLogs(userId, { ...rest, teamView: teamView === "true", storeLocationId });
+  const result = await getWasteLogs(userId, { ...rest, team: teamView === "true" ? req.user! : undefined, storeLocationId });
   res.json(result);
 }
 
@@ -176,7 +176,7 @@ export async function handleGetWasteSummary(req: Request, res: Response) {
     return;
   }
 
-  const summary = await getWasteSummary(userId, parsed.data.startDate, parsed.data.endDate, parsed.data.teamView === "true");
+  const summary = await getWasteSummary(userId, parsed.data.startDate, parsed.data.endDate, parsed.data.teamView === "true" ? req.user! : undefined);
   res.json(summary);
 }
 

@@ -7,7 +7,8 @@
  * Used by Kitchen Ops modules to scope data by location.
  */
 
-import { eq, and, asc } from "drizzle-orm";
+import { eq, and, asc, or, isNull, inArray, type SQL } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 import { db } from "../db/index.js";
 import {
   user,
@@ -287,6 +288,15 @@ export async function accessibleLocationIds(user: TokenPayload): Promise<string[
   const ctx = await getUserLocationContext(user.sub);
   const locations = ctx.organisationId !== null && hasPermission(user, "inventory:hq") ? await getOrgStoreLocations(ctx.organisationId) : ctx.locations;
   return locations.map((l) => l.storeLocationId);
+}
+
+/**
+ * For team views, which list colleagues' records: only records at a location the caller may use
+ * ({@link accessibleLocationIds}), or saved with no location, which belong to no location.
+ */
+export async function teamLocationFilter(user: TokenPayload, column: PgColumn): Promise<SQL> {
+  const ids = await accessibleLocationIds(user);
+  return ids.length > 0 ? or(isNull(column), inArray(column, ids))! : isNull(column);
 }
 
 /** 403 LOCATION_NOT_ALLOWED unless {@link canAccessLocation}. Wrong organisation and not assigned answer the same. */
