@@ -8,11 +8,12 @@
 import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import pino from "pino";
-import { getUserLocationContext } from "../services/locationContextService.js";
+import { getUserLocationContext, assertLocationAccess } from "../services/locationContextService.js";
 import {
   openSession,
   getActiveSession,
   getSessionDetail,
+  getSessionLocationId,
   claimCategory,
   submitCategory,
   submitSessionForReview,
@@ -92,6 +93,12 @@ async function resolveContext(req: Request, res: Response) {
   };
 }
 
+/** A session is counted at its own location: the caller must be able to use it. Unknown sessions are left to the handler to report. */
+async function assertSessionAccess(req: Request, orgId: number): Promise<void> {
+  const locationId = await getSessionLocationId(req.params.id as string, orgId);
+  if (locationId) await assertLocationAccess(req.user!, locationId);
+}
+
 // ─── Session lifecycle ────────────────────────────────────────────
 
 export async function handleOpenSession(
@@ -149,6 +156,7 @@ export async function handleGetSessionDetail(
   try {
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertSessionAccess(req, ctx.orgId);
 
     const session = await getSessionDetail(req.params.id as string, ctx.orgId);
     if (!session) { res.status(404).json({ error: "Session not found", code: "NOT_FOUND" }); return; }
@@ -169,6 +177,7 @@ export async function handleGetCountSheets(
   try {
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertSessionAccess(req, ctx.orgId);
 
     const areas = await getAreaCountSheets(req.params.id as string, ctx.orgId);
     res.json({ sessionId: req.params.id, areas });
@@ -185,6 +194,7 @@ export async function handleClaimCategory(
   try {
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertSessionAccess(req, ctx.orgId);
 
     const sessionId = req.params.id as string;
     const session = await getSessionDetail(sessionId, ctx.orgId);
@@ -208,6 +218,7 @@ export async function handleSaveLineItem(
   try {
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertSessionAccess(req, ctx.orgId);
 
     const parsed = SaveLineItemSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -252,6 +263,7 @@ export async function handleGetCategoryLines(
   try {
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertSessionAccess(req, ctx.orgId);
 
     const session = await getSessionDetail(req.params.id as string, ctx.orgId);
     if (!session) { res.status(404).json({ error: "Session not found", code: "NOT_FOUND" }); return; }
@@ -272,6 +284,7 @@ export async function handleSubmitCategory(
   try {
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertSessionAccess(req, ctx.orgId);
 
     const sessionId = req.params.id as string;
     const session = await getSessionDetail(sessionId, ctx.orgId);
@@ -311,6 +324,7 @@ export async function handleSubmitForReview(
   try {
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertSessionAccess(req, ctx.orgId);
 
     const session = await submitSessionForReview(req.params.id as string, ctx.orgId, {
       canFinishOpening: hasPermission(req.user!, "inventory:manage"),
@@ -333,6 +347,7 @@ export async function handleApproveSession(
   try {
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertSessionAccess(req, ctx.orgId);
 
     const session = await approveSession(req.params.id as string, req.user!.sub, ctx.orgId);
 
@@ -358,6 +373,7 @@ export async function handleFlagSession(
 
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertSessionAccess(req, ctx.orgId);
 
     const session = await flagSession(
       req.params.id as string,
