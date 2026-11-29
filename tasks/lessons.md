@@ -1575,3 +1575,9 @@ builds all tables with CHECKs enforcing. Stop it again when done.
 - **Problem**: Receiving's line action rebuilds the line's discrepancy on every call (a bare `REJECTED` resets the reason to "other", `SUBSTITUTED` loses the substitute, `RECEIVED` puts back the ordered quantity and price). Saving a new expiry or lot by re-sending the line's current status would have quietly rewritten the issue the chef recorded.
 - **Fix**: The status became optional: a body with only the expiry and lot changes those two columns and nothing else, and a status change that leaves them out keeps them, so installed apps never wipe them.
 - **Rule**: Before adding a field to a route that runs side effects per call, check what a repeat call with the same status does; give the new field a path that runs none of them.
+
+## 2026-11-29 — A deploy can outrun its hand-applied migration
+
+- **Problem**: `main` deploys on every merge, but production migrations are applied by hand. A server version merged before its migration ran would go live and fail on first use (it happened once: every sign-in token operation failed). Only a manual rule prevented it.
+- **Fix**: `migrations/bootCheck.ts`: before listening, a production server compares `migrations/index.ts` with `schema_migrations` (the runner's own `pendingMigrations`), logs the pending ids and the `migrate.ts` command, and exits 1, so the platform keeps the previous release. An unreadable database only warns, like the other start-up reads.
+- **Rule**: Still apply a migration before merging the code that reads it; the boot check is the safety net, not the process. A failed deploy that logs "Refusing to start" needs the named migrations applied, then a redeploy.

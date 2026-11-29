@@ -11,6 +11,10 @@
  *   (production: prefix with APP_ENV=prod, as for scripts/checkSchemaDrift.ts)
  *
  * Run `checkSchemaDrift.ts` first on a database whose state is in doubt.
+ *
+ * A production server that finds a migration listed here unapplied logs which ones and this command, then
+ * exits before it listens, so the platform keeps the previous release (`migrations/bootCheck.ts`). Apply them
+ * and redeploy (or restart) the failed release.
  */
 import { config } from "dotenv";
 import { dirname, resolve } from "node:path";
