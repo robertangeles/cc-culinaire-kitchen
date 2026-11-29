@@ -12,12 +12,16 @@ vi.mock("../services/locationContextService.js", () => ({
     locations: [{ organisationId: 7 }],
     organisationId: 7,
   })),
+  // Location scoping is proven against a real database in locationAccess.integration.test.ts.
+  assertLocationAccess: vi.fn(async () => {}),
+  accessibleLocationIds: vi.fn(async () => []),
 }));
 
 vi.mock("../services/purchaseOrderService.js", () => ({
   createPO: vi.fn(),
   updatePO: vi.fn(),
   getPOLocationId: vi.fn(),
+  findPOLocationId: vi.fn(),
   listPOs: vi.fn(),
   getPODetail: vi.fn(),
   submitPO: vi.fn(),

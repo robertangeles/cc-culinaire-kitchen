@@ -8,13 +8,14 @@ import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import pino from "pino";
 import { CreatePurchaseOrderSchema, PurchaseOrderInputSchema, type PurchaseOrderInput } from "@culinaire/shared/schemas/purchaseOrder";
-import { getUserLocationContext, assertLocationAccess } from "../services/locationContextService.js";
+import { getUserLocationContext, assertLocationAccess, accessibleLocationIds } from "../services/locationContextService.js";
 import { hasPermission } from "../middleware/auth.js";
 import { withoutCostFields } from "../utils/costFields.js";
 import {
   createPO,
   updatePO,
   getPOLocationId,
+  findPOLocationId,
   listPOs,
   getPODetail,
   submitPO,
@@ -83,6 +84,12 @@ async function resolveOrgAdminOrgId(req: Request, res: Response): Promise<number
     return null;
   }
   return ctx.organisationId;
+}
+
+/** An order is worked at its own location: the caller must be able to use it. Unknown orders are left to each handler to report, as before. */
+async function assertPOAccess(req: Request, poId: string, orgId: number): Promise<void> {
+  const locationId = await findPOLocationId(poId, orgId);
+  if (locationId) await assertLocationAccess(req.user!, locationId);
 }
 
 /** A refused body: the first problem as the sentence, every field problem under `details`. */
@@ -183,13 +190,15 @@ export async function handleListPOs(
     if (rest.storeLocationId) await assertLocationAccess(req.user!, rest.storeLocationId);
 
     let statuses: string[] | undefined = status;
-    let storeLocationIds: string[] | undefined;
+    // No location asked for: every location the caller may use, not the whole organisation.
+    const storeLocationIds = rest.storeLocationId ? undefined : await accessibleLocationIds(req.user!);
+    if (storeLocationIds?.length === 0) {
+      res.json([]);
+      return;
+    }
     if (isReceivingOnly(req)) {
       statuses = (statuses ?? RECEIVING_QUEUE).filter((s) => RECEIVING_QUEUE.includes(s));
-      if (!rest.storeLocationId) {
-        storeLocationIds = (await getUserLocationContext(req.user!.sub)).locations.map((l) => l.storeLocationId);
-      }
-      if (statuses.length === 0 || storeLocationIds?.length === 0) {
+      if (statuses.length === 0) {
         res.json([]);
         return;
       }
@@ -218,7 +227,7 @@ export async function handleGetPODetail(
       res.status(404).json({ error: "Purchase order not found" });
       return;
     }
-    if (isReceivingOnly(req)) await assertLocationAccess(req.user!, result.storeLocationId);
+    await assertLocationAccess(req.user!, result.storeLocationId);
 
     const visible = seesPrices(req) ? result : { ...withoutCostFields(result), lines: result.lines.map(withoutCostFields) };
     res.json(canApproveOrders(req) ? (await withApprovalRights([visible], orgId, req.user!.sub))[0] : visible);
@@ -237,6 +246,7 @@ export async function handleSubmitPO(
     const poId = req.params.id as string;
     const userId = req.user!.sub;
 
+    await assertPOAccess(req, poId, orgId);
     const result = await submitPO(poId, orgId, userId);
     logger.info({ poId, userId }, "Purchase order submitted");
     // Brain org memory (spec T12): remember this PO was submitted for the kitchen.
@@ -272,6 +282,7 @@ export async function handleCancelPO(
     const poId = req.params.id as string;
     const userId = req.user!.sub;
 
+    await assertPOAccess(req, poId, orgId);
     const result = await cancelPO(poId, orgId, userId);
     logger.info({ poId, userId }, "Purchase order cancelled");
     res.json(result);
@@ -297,6 +308,7 @@ export async function handleApprovePO(
     const poId = req.params.id as string;
     const userId = req.user!.sub;
 
+    await assertPOAccess(req, poId, orgId);
     const result = await approvePO(poId, orgId, userId);
     logger.info({ poId, userId }, "Purchase order approved");
     // Brain org memory (spec T12): remember this PO was approved for the kitchen.
@@ -327,6 +339,7 @@ export async function handleEmailPOToSupplier(
     if (orgId === null) return;
 
     const poId = req.params.id as string;
+    await assertPOAccess(req, poId, orgId);
     const result = await emailPOToSupplier(poId, orgId);
 
     if (!result.emailed) {
@@ -368,6 +381,7 @@ export async function handleRejectPO(
       return;
     }
 
+    await assertPOAccess(req, poId, orgId);
     const result = await rejectPO(poId, orgId, userId, parsed.data.reason);
     logger.info({ poId, userId }, "Purchase order rejected");
     res.json(result);
@@ -403,6 +417,7 @@ export async function handleClonePO(
       return;
     }
 
+    await assertPOAccess(req, sourcePOId, orgId);
     await assertLocationAccess(req.user!, parsed.data.storeLocationId);
 
     const result = await clonePO(sourcePOId, orgId, parsed.data.storeLocationId, userId);
@@ -510,6 +525,7 @@ export async function handleDownloadPOPdf(
     if (orgId === null) return;
 
     const poId = req.params.id as string;
+    await assertPOAccess(req, poId, orgId);
     const { buffer, poNumber } = await pdfService.generatePOPdf(poId, orgId);
 
     res.setHeader("Content-Type", "application/pdf");
