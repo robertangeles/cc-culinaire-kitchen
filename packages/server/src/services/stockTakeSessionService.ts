@@ -273,6 +273,15 @@ export async function getActiveSession(storeLocationId: string) {
   return { ...session, categories };
 }
 
+/** The location a session of this organisation counts, or null when there is no such session. */
+export async function getSessionLocationId(sessionId: string, organisationId: number): Promise<string | null> {
+  const [row] = await db
+    .select({ storeLocationId: stockTakeSession.storeLocationId })
+    .from(stockTakeSession)
+    .where(and(eq(stockTakeSession.sessionId, sessionId), eq(stockTakeSession.organisationId, organisationId)));
+  return row?.storeLocationId ?? null;
+}
+
 /** Get session detail by ID with categories and line counts. */
 export async function getSessionDetail(sessionId: string, organisationId: number) {
   const [session] = await db
