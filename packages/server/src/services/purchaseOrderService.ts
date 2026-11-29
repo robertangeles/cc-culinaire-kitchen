@@ -74,7 +74,7 @@ export interface ListPOOpts {
   /** Any of these statuses. Omitted = every status (the web's plain call). */
   statuses?: string[];
   storeLocationId?: string;
-  /** Only these locations (a receiving-only caller's own). Omitted = every location of the organisation. */
+  /** Only these locations (the ones the caller may use). Omitted = every location of the organisation. */
   storeLocationIds?: string[];
   limit?: number;
   offset?: number;
@@ -223,14 +223,20 @@ export async function createPO(input: CreatePOInput) {
 
 // ─── updatePO ─────────────────────────────────────────────────────
 
-/** The location an order of this organisation is for. */
-export async function getPOLocationId(poId: string, orgId: number): Promise<string> {
+/** The location an order of this organisation is for, or null when there is no such order. */
+export async function findPOLocationId(poId: string, orgId: number): Promise<string | null> {
   const [po] = await db
     .select({ storeLocationId: purchaseOrder.storeLocationId })
     .from(purchaseOrder)
     .where(and(eq(purchaseOrder.poId, poId), eq(purchaseOrder.organisationId, orgId)));
-  if (!po) throw new AppError(404, "NOT_FOUND", "Purchase order not found");
-  return po.storeLocationId;
+  return po?.storeLocationId ?? null;
+}
+
+/** The location an order of this organisation is for. */
+export async function getPOLocationId(poId: string, orgId: number): Promise<string> {
+  const locationId = await findPOLocationId(poId, orgId);
+  if (!locationId) throw new AppError(404, "NOT_FOUND", "Purchase order not found");
+  return locationId;
 }
 
 /**

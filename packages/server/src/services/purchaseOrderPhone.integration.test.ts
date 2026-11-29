@@ -375,11 +375,16 @@ describe.skipIf(!RUN)("purchase order list and detail for the phone (real DB)", 
     });
   });
 
-  it("an inventory:count holder still sees every location's orders, as before", async () => {
+  it("an inventory:count holder sees only their locations' orders; an inventory:hq holder sees every location's", async () => {
     const list = await call(handleListPOs, { query: { status: "SENT" } }, ["inventory:count"], fx.receiverId);
-    expect((list.body as Array<{ poId: string }>).map((r) => r.poId)).toContain(fx.po.sentElsewhere);
+    expect((list.body as Array<{ poId: string }>).map((r) => r.poId)).not.toContain(fx.po.sentElsewhere);
     const detail = await call(handleGetPODetail, { params: { id: fx.po.sentElsewhere } }, ["inventory:count"], fx.receiverId);
-    expect(detail.status).toBe(200);
+    expect(detail).toMatchObject({ status: 403, body: { code: "LOCATION_NOT_ALLOWED" } });
+
+    const hq = ["inventory:count", "inventory:hq"];
+    const hqList = await call(handleListPOs, { query: { status: "SENT" } }, hq, fx.receiverId);
+    expect((hqList.body as Array<{ poId: string }>).map((r) => r.poId)).toContain(fx.po.sentElsewhere);
+    expect((await call(handleGetPODetail, { params: { id: fx.po.sentElsewhere } }, hq, fx.receiverId)).status).toBe(200);
   });
 
 describe("create and clone PO stay inside the caller's organisation (real DB)", () => {

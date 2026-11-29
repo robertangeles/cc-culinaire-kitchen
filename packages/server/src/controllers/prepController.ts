@@ -240,7 +240,7 @@ export async function handleGetHistory(req: Request, res: Response) {
     return;
   }
 
-  const sessions = await getSessionHistory(userId, parsed.data.limit, parsed.data.teamView === "true", parsed.data.storeLocationId);
+  const sessions = await getSessionHistory(req.user!, parsed.data.limit, parsed.data.teamView === "true", parsed.data.storeLocationId);
   res.json(sessions);
 }
 
@@ -405,6 +405,6 @@ export async function handleGetPreviousSelections(req: Request, res: Response) {
   const parsed = teamViewQuerySchema.safeParse(req.query);
   const teamView = parsed.success && parsed.data.teamView === "true";
 
-  const selections = await getPreviousSelections(userId, teamView);
+  const selections = await getPreviousSelections(req.user!, teamView);
   res.json(selections);
 }
