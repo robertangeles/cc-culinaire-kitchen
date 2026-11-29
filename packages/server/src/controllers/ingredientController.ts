@@ -8,7 +8,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import pino from "pino";
-import { getUserLocationContext } from "../services/locationContextService.js";
+import { getUserLocationContext, assertLocationAccess } from "../services/locationContextService.js";
 import { forViewer } from "../utils/costFields.js";
 import {
   createIngredient,
@@ -731,6 +731,8 @@ export async function handleCopyActivation(
       res.status(400).json({ error: "sourceLocationId is required" });
       return;
     }
+    // Copying reads the source's item list: it must be a location the caller may use, as the target is (route guard).
+    await assertLocationAccess(req.user!, String(sourceLocationId));
 
     const result = await copyActivationFromLocation(sourceLocationId, req.params.locId as string, orgId);
     res.json(result);
