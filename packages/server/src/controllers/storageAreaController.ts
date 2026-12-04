@@ -8,7 +8,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import pino from "pino";
-import { getUserLocationContext } from "../services/locationContextService.js";
+import { getUserLocationContext, assertLocationAccess } from "../services/locationContextService.js";
 import {
   listAreas,
   createArea,
@@ -17,6 +17,7 @@ import {
   listAreaItems,
   setAreaItems,
   getAssignmentMap,
+  findAreaLocationId,
   StorageAreaError,
 } from "../services/storageAreaService.js";
 import {
@@ -87,6 +88,12 @@ async function resolveContext(req: Request, res: Response) {
   return { orgId: ctx.locations[0].organisationId, isOrgAdmin: ctx.isOrgAdmin };
 }
 
+/** An area belongs to its location: the caller must be able to use it. Unknown areas are left to each handler to report, as before. */
+async function assertAreaAccess(req: Request, areaId: string, orgId: number): Promise<void> {
+  const locationId = await findAreaLocationId(areaId, orgId);
+  if (locationId) await assertLocationAccess(req.user!, locationId);
+}
+
 // ─── Areas ────────────────────────────────────────────────────────
 
 export async function handleListAreas(
@@ -144,6 +151,7 @@ export async function handleUpdateArea(
       return;
     }
 
+    await assertAreaAccess(req, req.params.areaId as string, ctx.orgId);
     res.json(await updateArea(req.params.areaId as string, ctx.orgId, parsed.data));
   } catch (err) {
     handleServiceError(err, res, next);
@@ -157,6 +165,7 @@ export async function handleDeactivateArea(
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
 
+    await assertAreaAccess(req, req.params.areaId as string, ctx.orgId);
     const area = await deactivateArea(req.params.areaId as string, ctx.orgId);
     logger.info(
       { storageAreaId: req.params.areaId, userId: req.user!.sub },
@@ -174,6 +183,7 @@ export async function handleListAreaItems(
   try {
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertAreaAccess(req, req.params.areaId as string, ctx.orgId);
     res.json(await listAreaItems(req.params.areaId as string, ctx.orgId));
   } catch (err) {
     handleServiceError(err, res, next);
@@ -193,6 +203,7 @@ export async function handleSetAreaItems(
       return;
     }
 
+    await assertAreaAccess(req, req.params.areaId as string, ctx.orgId);
     const items = await setAreaItems(req.params.areaId as string, ctx.orgId, parsed.data.items);
     logger.info(
       { storageAreaId: req.params.areaId, itemCount: items.length, userId: req.user!.sub },

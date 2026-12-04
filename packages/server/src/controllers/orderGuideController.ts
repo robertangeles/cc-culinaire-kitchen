@@ -17,6 +17,7 @@ import {
   deleteGuide,
   getGuideItems,
   setGuideItems,
+  findGuideLocationId,
   OrderGuideError,
 } from "../services/orderGuideService.js";
 
@@ -65,6 +66,12 @@ async function resolveContext(req: Request, res: Response) {
     return null;
   }
   return { orgId: ctx.locations[0].organisationId, isOrgAdmin: ctx.isOrgAdmin };
+}
+
+/** A guide belongs to its location: the caller must be able to use it. Organisation-wide and unknown guides are left to each handler, as before. */
+async function assertGuideAccess(req: Request, guideId: string, orgId: number): Promise<void> {
+  const locationId = await findGuideLocationId(guideId, orgId);
+  if (locationId) await assertLocationAccess(req.user!, locationId);
 }
 
 export async function handleListGuides(
@@ -124,6 +131,7 @@ export async function handleUpdateGuide(
       res.status(400).json({ error: parsed.error.errors[0]?.message ?? "Invalid input" });
       return;
     }
+    await assertGuideAccess(req, req.params.guideId as string, ctx.orgId);
     res.json(await updateGuide(req.params.guideId as string, ctx.orgId, parsed.data));
   } catch (err) {
     handleServiceError(err, res, next);
@@ -138,6 +146,7 @@ export async function handleDeleteGuide(
   try {
     const ctx = await resolveContext(req, res);
     if (!ctx) return;
+    await assertGuideAccess(req, req.params.guideId as string, ctx.orgId);
     const guide = await deleteGuide(req.params.guideId as string, ctx.orgId);
     logger.info({ orderGuideId: req.params.guideId, userId: req.user!.sub }, "Order guide deleted");
     res.json(guide);
@@ -161,6 +170,7 @@ export async function handleGetGuideItems(
       return;
     }
     await assertLocationAccess(req.user!, parsedLoc.data);
+    await assertGuideAccess(req, req.params.guideId as string, ctx.orgId);
     res.json(await getGuideItems(req.params.guideId as string, ctx.orgId, parsedLoc.data));
   } catch (err) {
     handleServiceError(err, res, next);
@@ -181,6 +191,7 @@ export async function handleSetGuideItems(
       res.status(400).json({ error: parsed.error.errors[0]?.message ?? "Invalid input" });
       return;
     }
+    await assertGuideAccess(req, req.params.guideId as string, ctx.orgId);
     const items = await setGuideItems(req.params.guideId as string, ctx.orgId, parsed.data.items);
     logger.info(
       { orderGuideId: req.params.guideId, itemCount: items.length, userId: req.user!.sub },

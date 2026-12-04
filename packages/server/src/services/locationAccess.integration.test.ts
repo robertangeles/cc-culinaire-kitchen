@@ -12,6 +12,7 @@ import { db } from "../db/index.js";
 import {
   organisation, user, userOrganisation, userStoreLocation, storeLocation, ingredient, locationIngredient, stockLevel, consumptionLog, auditLog, menuItem, sale,
   supplier, purchaseOrder, purchaseOrderLine, stockTakeSession, stockTakeCategory, wasteLog, prepSession, prepMenuSelection, ingredientCrossUsage,
+  storageArea, ingredientStorageArea, orderGuide, orderGuideItem,
 } from "../db/schema.js";
 import { recordSale, commitSalesCsv } from "./saleService.js";
 import { canAccessLocation, assertLocationAccess } from "./locationContextService.js";
@@ -26,6 +27,8 @@ import {
   handleSubmitForReview, handleApproveSession, handleFlagSession,
 } from "../controllers/stockTakeController.js";
 import { handleCopyActivation } from "../controllers/ingredientController.js";
+import { handleUpdateArea, handleDeactivateArea, handleListAreaItems, handleSetAreaItems } from "../controllers/storageAreaController.js";
+import { handleUpdateGuide, handleDeleteGuide, handleGetGuideItems, handleSetGuideItems } from "../controllers/orderGuideController.js";
 import { handleGetWasteLogs, handleGetWasteSummary } from "../controllers/wasteController.js";
 import {
   handleGetTodaySession, handleGetSession, handleGetCrossUsage, handleGetHistory, handleGetSelections, handleGetPreviousSelections,
@@ -61,6 +64,9 @@ const fx = {
   count: { a1: "", a2: "" },
   waste: { a1: "", a2: "" },
   prep: { a1: "", a2: "" },
+  area: { a1: "", a2: "" },
+  /** `org` is an organisation-wide guide: it belongs to no location. */
+  guide: { a1: "", a2: "", org: "" },
 };
 
 const today = new Date().toISOString().slice(0, 10);
@@ -156,6 +162,18 @@ describe.skipIf(!RUN)("location scoping (real DB)", () => {
         .returning({ id: prepSession.prepSessionId });
       await db.insert(prepMenuSelection).values({ prepSessionId: fx.prep[key], dishName: `${fx.tag}-dish`, expectedPortions: 4 });
       await db.insert(ingredientCrossUsage).values({ userId: fx.admin, prepSessionId: fx.prep[key], ingredientName: `${fx.tag}-flour`, dishCount: 2, totalQuantity: "1", unit: "kg", dishNames: ["a", "b"] });
+      [{ id: fx.area[key] }] = await db
+        .insert(storageArea)
+        .values({ organisationId: fx.orgA, storeLocationId, areaName: `${fx.tag}-shelf` })
+        .returning({ id: storageArea.storageAreaId });
+      await db.insert(ingredientStorageArea).values({ ingredientId: fx.ingId, storageAreaId: fx.area[key] });
+    }
+    for (const key of ["a1", "a2", "org"] as const) {
+      [{ id: fx.guide[key] }] = await db
+        .insert(orderGuide)
+        .values({ organisationId: fx.orgA, storeLocationId: key === "org" ? null : fx[key], supplierId: fx.supplierId, name: `${fx.tag}-${key}`, createdByUserId: fx.admin })
+        .returning({ id: orderGuide.orderGuideId });
+      await db.insert(orderGuideItem).values({ orderGuideId: fx.guide[key], ingredientId: fx.ingId, defaultOrderQty: "1" });
     }
   });
 
@@ -176,6 +194,16 @@ describe.skipIf(!RUN)("location scoping (real DB)", () => {
     if (poIds.length) {
       await db.delete(purchaseOrderLine).where(inArray(purchaseOrderLine.poId, poIds));
       await db.delete(purchaseOrder).where(inArray(purchaseOrder.poId, poIds));
+    }
+    const guideIds = (await db.select({ id: orderGuide.orderGuideId }).from(orderGuide).where(eq(orderGuide.organisationId, fx.orgA))).map((r) => r.id);
+    if (guideIds.length) {
+      await db.delete(orderGuideItem).where(inArray(orderGuideItem.orderGuideId, guideIds));
+      await db.delete(orderGuide).where(inArray(orderGuide.orderGuideId, guideIds));
+    }
+    const areaIds = (await db.select({ id: storageArea.storageAreaId }).from(storageArea).where(eq(storageArea.organisationId, fx.orgA))).map((r) => r.id);
+    if (areaIds.length) {
+      await db.delete(ingredientStorageArea).where(inArray(ingredientStorageArea.storageAreaId, areaIds));
+      await db.delete(storageArea).where(inArray(storageArea.storageAreaId, areaIds));
     }
     await db.delete(supplier).where(eq(supplier.organisationId, fx.orgA));
     await db.delete(sale).where(eq(sale.menuItemId, fx.menuItemAtA2));
@@ -370,6 +398,70 @@ describe.skipIf(!RUN)("location scoping (real DB)", () => {
       const req = { params: { locId: fx.a1 }, body: { sourceLocationId: fx.a2 } };
       expect(await call(handleCopyActivation, fx.chef, req, COUNTER)).toMatchObject({ status: 403, body: { code: "LOCATION_NOT_ALLOWED" } });
       expect((await call(handleCopyActivation, fx.admin, req, COUNTER)).status).toBe(200);
+    });
+
+    const areaRow = async (id: string) => (await db.select().from(storageArea).where(eq(storageArea.storageAreaId, id)))[0];
+    const areaItemCount = async (id: string) => (await db.select().from(ingredientStorageArea).where(eq(ingredientStorageArea.storageAreaId, id))).length;
+    const guideRow = async (id: string) => (await db.select().from(orderGuide).where(eq(orderGuide.orderGuideId, id)))[0];
+    const guideItemCount = async (id: string) => (await db.select().from(orderGuideItem).where(eq(orderGuideItem.orderGuideId, id))).length;
+
+    it("storage areas: refuses every route for an area of a location the user is not assigned to", async () => {
+      const id = { params: { areaId: fx.area.a2 } };
+      const attempts = [
+        call(handleUpdateArea, fx.chef, { ...id, body: { areaName: "renamed" } }, COUNTER),
+        call(handleDeactivateArea, fx.chef, id, COUNTER),
+        call(handleListAreaItems, fx.chef, id, COUNTER),
+        call(handleSetAreaItems, fx.chef, { ...id, body: { items: [] } }, COUNTER),
+      ];
+      for (const out of await Promise.all(attempts)) {
+        expect(out).toMatchObject({ status: 403, body: { code: "LOCATION_NOT_ALLOWED" } });
+      }
+      expect(await areaRow(fx.area.a2)).toMatchObject({ areaName: `${fx.tag}-shelf`, activeInd: true });
+      expect(await areaItemCount(fx.area.a2)).toBe(1);
+    });
+
+    it("storage areas: still work at the user's own location, and at every location for an admin", async () => {
+      expect((await call(handleListAreaItems, fx.chef, { params: { areaId: fx.area.a1 } }, COUNTER)).body).toHaveLength(1);
+      expect((await call(handleUpdateArea, fx.chef, { params: { areaId: fx.area.a1 }, body: { sortOrder: 3 } }, COUNTER)).status).toBe(200);
+      expect((await call(handleListAreaItems, fx.admin, { params: { areaId: fx.area.a2 } }, COUNTER)).body).toHaveLength(1);
+      expect((await call(handleUpdateArea, fx.admin, { params: { areaId: fx.area.a2 }, body: { sortOrder: 4 } }, COUNTER)).status).toBe(200);
+      expect((await call(handleSetAreaItems, fx.admin, { params: { areaId: fx.area.a2 }, body: { items: [{ ingredientId: fx.ingId }] } }, COUNTER)).status).toBe(200);
+      expect((await call(handleDeactivateArea, fx.admin, { params: { areaId: fx.area.a2 } }, COUNTER)).status).toBe(200);
+      expect(await areaRow(fx.area.a2)).toMatchObject({ sortOrder: 4, activeInd: false });
+    });
+
+    it("order guides: refuses every route for a guide of a location the user is not assigned to", async () => {
+      const id = { params: { guideId: fx.guide.a2 } };
+      const attempts = [
+        call(handleUpdateGuide, fx.chef, { ...id, body: { name: "renamed" } }, BUYER),
+        call(handleDeleteGuide, fx.chef, id, BUYER),
+        // Asking for the guide's lines at the user's own location does not open another location's guide.
+        call(handleGetGuideItems, fx.chef, { ...id, query: { locationId: fx.a1 } }, BUYER),
+        call(handleSetGuideItems, fx.chef, { ...id, body: { items: [] } }, BUYER),
+      ];
+      for (const out of await Promise.all(attempts)) {
+        expect(out).toMatchObject({ status: 403, body: { code: "LOCATION_NOT_ALLOWED" } });
+      }
+      expect(await guideRow(fx.guide.a2)).toMatchObject({ name: `${fx.tag}-a2`, activeInd: true });
+      expect(await guideItemCount(fx.guide.a2)).toBe(1);
+    });
+
+    it("order guides: still work at the user's own location and for an organisation-wide guide, and at every location for an admin", async () => {
+      expect((await call(handleGetGuideItems, fx.chef, { params: { guideId: fx.guide.a1 }, query: { locationId: fx.a1 } }, BUYER)).body).toHaveLength(1);
+      expect((await call(handleUpdateGuide, fx.chef, { params: { guideId: fx.guide.a1 }, body: { sortOrder: 2 } }, BUYER)).status).toBe(200);
+      expect((await call(handleGetGuideItems, fx.chef, { params: { guideId: fx.guide.org }, query: { locationId: fx.a1 } }, BUYER)).body).toHaveLength(1);
+      expect((await call(handleUpdateGuide, fx.chef, { params: { guideId: fx.guide.org }, body: { sortOrder: 2 } }, BUYER)).status).toBe(200);
+      expect((await call(handleGetGuideItems, fx.admin, { params: { guideId: fx.guide.a2 }, query: { locationId: fx.a2 } }, BUYER)).body).toHaveLength(1);
+      expect((await call(handleUpdateGuide, fx.admin, { params: { guideId: fx.guide.a2 }, body: { sortOrder: 5 } }, BUYER)).status).toBe(200);
+      expect((await call(handleSetGuideItems, fx.admin, { params: { guideId: fx.guide.a2 }, body: { items: [] } }, BUYER)).status).toBe(200);
+      expect((await call(handleDeleteGuide, fx.admin, { params: { guideId: fx.guide.a2 } }, BUYER)).status).toBe(200);
+      expect(await guideItemCount(fx.guide.a2)).toBe(0);
+    });
+
+    it("unknown ids keep their old answer", async () => {
+      const unknown = "00000000-0000-4000-8000-000000000000";
+      expect((await call(handleListAreaItems, fx.chef, { params: { areaId: unknown } }, COUNTER)).status).toBe(404);
+      expect((await call(handleDeleteGuide, fx.chef, { params: { guideId: unknown } }, BUYER)).status).toBe(404);
     });
   });
 
