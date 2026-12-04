@@ -86,6 +86,15 @@ async function getGuideInOrg(guideId: string, orgId: number) {
   return guide;
 }
 
+/** The location a guide of this organisation belongs to: null for an organisation-wide guide or an unknown id. */
+export async function findGuideLocationId(guideId: string, orgId: number): Promise<string | null> {
+  const [guide] = await db
+    .select({ storeLocationId: orderGuide.storeLocationId })
+    .from(orderGuide)
+    .where(and(eq(orderGuide.orderGuideId, guideId), eq(orderGuide.organisationId, orgId)));
+  return guide?.storeLocationId ?? null;
+}
+
 /**
  * Guides available at a location: the location's own guides PLUS any org-wide
  * ones (NULL store_location_id). Each carries the supplier name and how many

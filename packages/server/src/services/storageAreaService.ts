@@ -109,6 +109,15 @@ async function getAreaInOrg(areaId: string, orgId: number) {
   return area;
 }
 
+/** The location an area of this organisation belongs to, or null for an unknown id. */
+export async function findAreaLocationId(areaId: string, orgId: number): Promise<string | null> {
+  const [area] = await db
+    .select({ storeLocationId: storageArea.storeLocationId })
+    .from(storageArea)
+    .where(and(eq(storageArea.storageAreaId, areaId), eq(storageArea.organisationId, orgId)));
+  return area?.storeLocationId ?? null;
+}
+
 function assertNameAllowed(areaName: string): void {
   if (areaName.trim().toLowerCase() === RESERVED_AREA_NAME.toLowerCase()) {
     throw new StorageAreaError(

@@ -20,6 +20,7 @@ Server only. No migration, no new permission, no new dependency. The request and
 - **Stock-take session routes** (`/api/inventory/stock-takes/:id/...`) answer 403 `LOCATION_NOT_ALLOWED` for a session at a location the caller cannot use.
 - **Copy activation** (`POST .../locations/:locId/copy-activation`) checks the body's `sourceLocationId` as well as the target: 403 `LOCATION_NOT_ALLOWED` for a source the caller cannot use.
 - **Waste and prep team views** list colleagues' records at the caller's locations only; a record saved with no location still shows to organisation members. A prep history asked for one `storeLocationId` answers 403 `LOCATION_NOT_ALLOWED` when the caller cannot use it.
+- **Order guides and storage areas addressed by id** (`/api/inventory/order-guides/:guideId` update, delete, read and set items; `/api/inventory/storage-areas/:areaId` update, deactivate, read and set items) answer 403 `LOCATION_NOT_ALLOWED` when the guide's or area's location is not one the caller can use. An organisation-wide order guide (no location) stays open to the organisation as before, and an unknown id keeps its old answer.
 
 ### Added (the Bench refuses a message that contains a listed term)
 
