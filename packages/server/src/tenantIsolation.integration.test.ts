@@ -16,7 +16,7 @@ import { applyEnvPrefix } from "./utils/envShim.js";
 // this after the import statements is early enough.
 config({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env") });
 applyEnvPrefix();
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "./db/index.js";
 import {
   organisation,
@@ -29,6 +29,7 @@ import {
   sale,
   conversation,
   message,
+  wasteLog,
 } from "./db/schema.js";
 import {
   listIngredients,
@@ -41,6 +42,8 @@ import { getMenuItem, getMenuItems, updateMenuItem, deleteMenuItem } from "./ser
 import { recordSale, voidSale } from "./services/saleService.js";
 import { saveMessages } from "./services/conversationService.js";
 import { getLocationInOrg } from "./services/locationContextService.js";
+import { getUserOrgContext } from "./services/orgContextService.js";
+import { deleteWasteLog, editWasteLog } from "./services/wasteService.js";
 
 /**
  * Real-database tenant-isolation boundary suite.
@@ -194,6 +197,70 @@ describe.skipIf(!RUN)("tenant isolation — real DB", () => {
   it("getMenuItem is organisation-scoped (another organisation's admin cannot see it)", async () => {
     expect(await getMenuItem(menuA, { userId: userB, organisationId: orgB, isOrgAdmin: true })).toBeNull();
     expect(await getMenuItem(menuA, { userId: userA, organisationId: orgA, isOrgAdmin: true })).not.toBeNull();
+  });
+
+  // A user acts in their earliest organisation, as getUserLocationContext decides, and is an admin only there.
+  // The waste controller passes getUserOrgContext to deleteWasteLog and editWasteLog, so these run the same pair.
+  it("an admin of one organisation cannot edit or delete waste entries of another organisation they are only a member of", async () => {
+    const newUser = async (name: string) =>
+      (await db.insert(user).values({ userName: name, userEmail: `${tag}-${name}@it.test` }).returning({ id: user.userId }))[0].id;
+    const memberB = await newUser("mb");
+    const memberA = await newUser("ma");
+    const memberBAdminA = await newUser("mbaa");
+    const users = [memberB, memberA, memberBAdminA];
+    await db.insert(userOrganisation).values({ userId: memberB, organisationId: orgB, role: "member" });
+    await db.insert(userOrganisation).values({ userId: memberA, organisationId: orgA, role: "member" });
+    // userA is admin of orgA first, then joins orgB as a plain member.
+    await db.insert(userOrganisation).values({ userId: userA, organisationId: orgB, role: "member" });
+    // memberBAdminA joins orgB as a plain member first, then becomes admin of orgA.
+    await db.insert(userOrganisation).values({ userId: memberBAdminA, organisationId: orgB, role: "member" });
+    await db.insert(userOrganisation).values({ userId: memberBAdminA, organisationId: orgA, role: "admin" });
+
+    const entry = async (userId: number, organisationId: number) =>
+      (await db.insert(wasteLog).values({ userId, organisationId, ingredientName: `${tag}-waste`, quantity: "1", unit: "kg" }).returning({ id: wasteLog.wasteLogId }))[0].id;
+    const notesOf = async (id: string) => (await db.select({ notes: wasteLog.notes }).from(wasteLog).where(eq(wasteLog.wasteLogId, id)))[0]?.notes;
+    const asCaller = async (userId: number) => ({ userId, ctx: await getUserOrgContext(userId) });
+    try {
+      const wasteB = await entry(memberB, orgB);
+      const wasteA = await entry(memberA, orgA);
+
+      // Admin of orgA, member of orgB: admin of orgA only, and orgB's people are not in its member ids.
+      const adminA = await asCaller(userA);
+      expect(adminA.ctx).toMatchObject({ isOrgAdmin: true, primaryOrgId: orgA });
+      expect(adminA.ctx.orgMemberUserIds).not.toContain(memberB);
+      expect(await editWasteLog(wasteB, adminA.userId, { notes: "hijacked" }, adminA.ctx)).toBeNull();
+      await expect(deleteWasteLog(wasteB, adminA.userId, adminA.ctx)).rejects.toMatchObject({ statusCode: 403, code: "FORBIDDEN" });
+
+      // Member of orgB first, admin of orgA later: acts in orgB as a plain member, so neither organisation's entries.
+      const laterAdmin = await asCaller(memberBAdminA);
+      expect(laterAdmin.ctx).toMatchObject({ isOrgAdmin: false, primaryOrgId: orgB });
+      for (const id of [wasteB, wasteA]) {
+        expect(await editWasteLog(id, laterAdmin.userId, { notes: "hijacked" }, laterAdmin.ctx)).toBeNull();
+        await expect(deleteWasteLog(id, laterAdmin.userId, laterAdmin.ctx)).rejects.toMatchObject({ statusCode: 403, code: "FORBIDDEN" });
+      }
+      expect(await notesOf(wasteB)).toBeNull();
+      expect(await notesOf(wasteA)).toBeNull();
+
+      // The real admin of the organisation they act in still edits and deletes its members' entries.
+      expect((await editWasteLog(wasteA, adminA.userId, { notes: "by admin A" }, adminA.ctx))?.notes).toBe("by admin A");
+      const adminB = await asCaller(userB);
+      expect(adminB.ctx).toMatchObject({ isOrgAdmin: true, primaryOrgId: orgB });
+      expect((await editWasteLog(wasteB, adminB.userId, { notes: "by admin B" }, adminB.ctx))?.notes).toBe("by admin B");
+      await deleteWasteLog(wasteA, adminA.userId, adminA.ctx);
+      expect(await notesOf(wasteA)).toBeUndefined();
+
+      // A single-organisation member still edits and deletes their own entry.
+      const member = await asCaller(memberB);
+      expect(member.ctx).toMatchObject({ isOrgAdmin: false, primaryOrgId: orgB });
+      expect((await editWasteLog(wasteB, member.userId, { notes: "mine" }, member.ctx))?.notes).toBe("mine");
+      await deleteWasteLog(wasteB, member.userId, member.ctx);
+      expect(await notesOf(wasteB)).toBeUndefined();
+    } finally {
+      await db.delete(wasteLog).where(inArray(wasteLog.userId, users));
+      await db.delete(userOrganisation).where(inArray(userOrganisation.userId, users));
+      await db.delete(userOrganisation).where(and(eq(userOrganisation.userId, userA), eq(userOrganisation.organisationId, orgB)));
+      await db.delete(user).where(inArray(user.userId, users));
+    }
   });
 
   it("saveMessages refuses a cross-owner write and inserts nothing", async () => {
