@@ -97,6 +97,7 @@ export async function listMemories(
   const offset = Math.max(options.offset ?? 0, 0);
 
   // Tenant boundary: own private rows OR shared rows of a live-member org.
+  // Deliberately every org the user belongs to, not only the one they act in: a member reads each org's shared rows.
   const { orgIds } = await getUserOrgContext(userId);
   const tenant =
     orgIds.length > 0
