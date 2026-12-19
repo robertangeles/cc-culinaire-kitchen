@@ -10,6 +10,8 @@ overrides:
   react-dom: 19.3.0
   "@types/react": 19.3.0
   "@types/react-dom": 19.3.0
+  # socket.io-parser before 4.2.7 lets one unauthenticated connection hold server memory (advisory 1130713).
+  socket.io-parser: ">=4.2.7"
 
 # Allowlist of dependencies permitted to run install/build scripts.
 # pnpm 10 blocks build scripts by default and reads this from here — the old
