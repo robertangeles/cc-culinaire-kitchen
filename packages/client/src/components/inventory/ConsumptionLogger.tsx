@@ -5,7 +5,7 @@
  * Designed for ~15 second completion per entry — search, qty, reason, done.
  */
 
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { useLocation } from "../../context/LocationContext.js";
 import { useLocationIngredients, useConsumptionLog, type LocationIngredient } from "../../hooks/useInventory.js";
 import { useMenuItems } from "../../hooks/useMenuItems.js";
@@ -99,6 +99,15 @@ export default function ConsumptionLogger({
 
   const qtyRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Cancel the success-flash timer on unmount so it cannot fire into a torn-down tree.
+  useEffect(
+    () => () => {
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+    },
+    [],
+  );
 
   /* --- today's entries --- */
   const todayEntries = logs.filter((e) => isToday(e.loggedAt));
@@ -159,7 +168,12 @@ export default function ConsumptionLogger({
       setShowSuccess(true);
       handleClearItem();
       refreshItems(); // reload stock levels after deduction/return
-      setTimeout(() => setShowSuccess(false), 1500);
+      // Restart the window so the latest log keeps its full 1500 ms.
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+      successTimerRef.current = setTimeout(() => {
+        successTimerRef.current = null;
+        setShowSuccess(false);
+      }, 1500);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to log consumption");
     } finally {
