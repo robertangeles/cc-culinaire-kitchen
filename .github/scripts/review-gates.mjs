@@ -36,6 +36,8 @@ export const TRIGGER_CONTENT =
 
 export const CONTEXT = 'review/classify'; // the only context this script writes
 export const MAX_FILES = 300; // The compare API lists at most 300 files. At or above it the list may be cut off.
+const repoSlug = (r) => typeof r === 'string' && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(r) && !/\/\.{1,2}$/.test(r) && !/\.git$/i.test(r);
+const gitPath = (p) => typeof p === 'string' && !/[\x00-\x1f\x7f\\]/.test(p) && p.split('/').every((c) => c !== '' && c !== '.' && c !== '..' && c.toLowerCase() !== '.git');
 const FILE_STATUS = ['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged'];
 
 /** Walks an API patch. Every hunk must match its "@@ -a,b +c,d @@" header, so a truncated or padded
@@ -86,9 +88,8 @@ export function classify(files) {
       reasons.push('unreadable file entry (fail closed)');
       continue;
     }
-    // A rename or copy must name a different old path.
     const prev = f.previous_filename;
-    if (['renamed', 'copied'].includes(f.status) && (typeof prev !== 'string' || prev === '' || prev === name)) {
+    if (['renamed', 'copied'].includes(f.status) && (!gitPath(prev) || prev === name)) {
       reasons.push(`${name}: ${f.status} without a valid previous path (fail closed)`);
     }
     const paths = typeof prev === 'string' && prev !== '' ? [name, prev] : [name];
@@ -115,7 +116,7 @@ export function classify(files) {
 
 /** The one advisory status this script posts. A success carries the compared base in target_url. A bad base or repo cannot succeed. */
 export const statusFor = (reasons, base, repo) =>
-  reasons.length === 0 && /^[0-9a-f]{40}$/.test(base ?? '') && /^[\w.-]+\/[\w.-]+$/.test(repo ?? '')
+  reasons.length === 0 && /^[0-9a-f]{40}$/.test(base ?? '') && repoSlug(repo)
     ? { state: 'success', description: 'no trigger', target_url: `https://github.com/${repo}/commit/${base}` }
     : { state: 'pending', description: `Security review needed: ${reasons[0] ?? 'base SHA or repo missing (fail closed)'}`.slice(0, 140) };
 

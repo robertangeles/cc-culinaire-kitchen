@@ -26,7 +26,7 @@ test('plain UI and docs are untriggered, every trigger path triggers, also insid
 
 test('a rename or copy without a valid previous path fails closed, with it the old path is checked', () => {
   for (const status of ['renamed', 'copied']) {
-    for (const previous_filename of [undefined, '', null, 42, UI]) {
+    for (const previous_filename of [undefined, '', null, 42, UI, 'docs//a.md', 'docs/../a.md', './docs/a.md', 'docs/.git/a.md', 'docs\\a.md', 'docs/a.md/']) {
       const r = classify([f(UI, ['+x'], { status, previous_filename })]);
       assert.match(r.reasons.join(), /without a valid previous path/, `${status} ${previous_filename}`);
     }
@@ -90,7 +90,7 @@ test('compare evidence: a complete comparison passes and each gap fails closed',
 test('statusFor: success only with no reasons, otherwise pending with the first reason', () => {
   assert.deepEqual(statusFor([], 'a'.repeat(40), 'o/r'), { state: 'success', description: 'no trigger', target_url: `https://github.com/o/r/commit/${'a'.repeat(40)}` });
   for (const bad of [undefined, '', 'main', 'A'.repeat(40), 'a'.repeat(39)]) assert.equal(statusFor([], bad, 'o/r').state, 'pending', String(bad));
-  assert.equal(statusFor([], 'a'.repeat(40)).state, 'pending'); // no repo
+  for (const bad of [undefined, '', 'o', 'o/', '/r', 'o/r/x', 'o/.', 'o/..', 'o/r.git', 'o/r\n']) assert.equal(statusFor([], 'a'.repeat(40), bad).state, 'pending', String(bad));
   assert.match(statusFor(['x: y', 'z']).description, /^Security review needed: x: y$/);
   assert.equal(statusFor(['q'.repeat(300)]).description.length, 140);
 });
@@ -185,4 +185,3 @@ for (const seed of ['success', 'failure']) {
     });
   }
 }
-
