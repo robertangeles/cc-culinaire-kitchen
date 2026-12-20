@@ -264,14 +264,26 @@ jobs:
   # API and the Vite dev server (it proxies /api), then runs the full suite and
   # the skip gate. Specs create their own suppliers, ingredients and orders.
   # Login goes through the API, so Cloudflare Turnstile is never involved.
-  e2e:
-    name: Browser E2E (Playwright)
+  #
+  # The suite runs as three Playwright shards plus one phone job, in parallel, each on its own
+  # database and servers. The required check "Browser E2E (Playwright)" is the gate job below:
+  # it fails unless every shard and the phone job succeeded.
+  e2e-shard:
+    name: E2E ${{ matrix.name }}
     # Not ubuntu-latest: it moved to 26.04, which Playwright 1.59 cannot install chromium on.
     # Back to ubuntu-latest once the pinned Playwright supports it.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "shard 1/3", shard: "1/3" }
+          - { name: "shard 2/3", shard: "2/3" }
+          - { name: "shard 3/3", shard: "3/3" }
+          - { name: "phone", shard: "" }
 
     services:
       postgres:
@@ -346,6 +358,7 @@ jobs:
         run: pnpm --filter @culinaire/server exec tsx src/scripts/seedE2eCiData.ts
 
       - name: Install Chromium
+        if: matrix.shard != ''
         run: pnpm --filter @culinaire/client exec playwright install --with-deps chromium
 
       - name: Start API and web server
@@ -363,12 +376,14 @@ jobs:
       # --max-failures stops a broken run early with a full error report; retries
       # are off so one genuinely failing test does not double the run time.
       - name: Run Playwright suite and skip gate
+        if: matrix.shard != ''
         working-directory: packages/client
-        run: pnpm exec playwright test --retries=0 --max-failures=10 && node scripts/checkE2eSkips.mjs
+        run: pnpm exec playwright test --retries=0 --max-failures=10 --shard=${{ matrix.shard }} && node scripts/checkE2eSkips.mjs
 
       # The phone's own client, session, count store and outbox against this API: sign in with MFA, count
       # with no signal, reconnect, submit. No emulator, no UI; the screens are covered by the mobile job.
       - name: Run phone flow end-to-end test
+        if: matrix.shard == ''
         run: pnpm --filter @culinaire/mobile run check:e2e
         env:
           E2E_USER_EMAIL: ${{ env.E2E_PHONE_USER_EMAIL }}
@@ -380,6 +395,7 @@ jobs:
       # The same flow again with the zod schemas of the last store release (tag mobile-v*), so a server change
       # cannot break the app people already have. Passes while no release tag exists. See the script header.
       - name: Check the released phone schemas against this server
+        if: matrix.shard == ''
         run: bash scripts/check-released-schemas.sh
         env:
           E2E_USER_EMAIL: ${{ env.E2E_PHONE_USER_EMAIL }}
@@ -391,15 +407,57 @@ jobs:
         run: tail -n 100 server.log
 
       - name: Upload Playwright report
-        if: always()
+        if: always() && matrix.shard != ''
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-artifacts
+          name: playwright-artifacts-${{ strategy.job-index }}
           path: |
             packages/client/playwright-report
             packages/client/tests/e2e/_artifacts
             packages/client/tests/e2e/_reports
           retention-days: 7
+
+  # The required check. Keeps the name and the GitHub Actions binding of the old single job.
+  # Fails on any shard or phone failure, a cancellation or a skipped job, so a missing or
+  # failed shard cannot read as a pass.
+  e2e:
+    name: Browser E2E (Playwright)
+    needs: e2e-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      # The aggregate result alone cannot show that a job ran: a matrix entry that is removed
+      # leaves the rest green. So read the jobs of THIS run attempt only, and require exactly one
+      # record per expected job, with conclusion success. A job that ran in an earlier attempt does
+      # not count, so a partial rerun that leaves one out stays blocked. Recovery is a full rerun.
+      - name: Require every shard and the phone job, by name
+        shell: bash
+        env:
+          RESULT: ${{ needs.e2e-shard.result }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          [ "$RESULT" = "success" ] || { echo "Aggregate result is $RESULT"; exit 1; }
+          # GitHub gives a reused job a new job id and attempt number but keeps its ORIGINAL
+          # started_at. So a job counts only if it started at or after this attempt began.
+          # A missing or unparseable timestamp blocks.
+          attempt_start=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT" --jq '.run_started_at')
+          # A timestamp is valid only if it survives parse and format back to the same UTC text, so an
+          # impossible date such as 2026-02-30 (which parses as 2 March) is rejected.
+          attempt_epoch=$(jq -rn --arg t "$attempt_start" '$t | (try fromdateiso8601 catch null) as $e | if $e != null and ($e | todateiso8601) == $t then $e else error("invalid") end') || { echo "Blocked: attempt start time missing or invalid"; exit 1; }
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | {name, conclusion, started_at}]')
+          for want in "E2E shard 1/3" "E2E shard 2/3" "E2E shard 3/3" "E2E phone"; do
+            records=$(jq --arg w "$want" '[.[] | select(.name == $w)] | length' <<<"$jobs")
+            passed=$(jq --arg w "$want" --argjson a "$attempt_epoch" '[.[] | select(.name == $w and .conclusion == "success" and ((.started_at // "") as $t | ($t | try fromdateiso8601 catch null) as $s | $s != null and ($s | todateiso8601) == $t and $s >= $a))] | length' <<<"$jobs")
+            echo "$want: records=$records fresh_successes=$passed"
+            [ "$records" = "1" ] && [ "$passed" = "1" ] || { echo "Blocked: $want needs exactly one successful record that started in attempt $RUN_ATTEMPT"; exit 1; }
+          done
+          echo "All four expected jobs ran once, succeeded and started in attempt $RUN_ATTEMPT"
 
   # Phone app (Expo). Typecheck, lint, unit tests and a Metro bundle. Runs only when the
   # phone app or something it consumes changed, so web-only PRs skip the steps; the job still
