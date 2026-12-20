@@ -42,8 +42,23 @@ test('trigger term in an added line inside a safe path triggers', () => {
   assert.equal(classify([f('packages/client/src/a.tsx', '+fetch("https://x")')]).triggered, true);
 });
 
-test('trigger term in a removed line only does not trigger', () => {
-  assert.equal(classify([f('packages/client/src/a.tsx', '-const token = 1;\n+const a = 1;')]).triggered, false);
+test('trigger term in a removed line triggers', () => {
+  assert.equal(classify([f('packages/client/src/a.tsx', '-const token = 1;\n+const a = 1;')]).triggered, true);
+});
+
+test('removed file on a trigger path triggers', () => {
+  const r = classify([f('packages/server/src/middleware/auth.ts', '-x', { status: 'removed' })]);
+  assert.equal(r.triggered, true);
+});
+
+test('removed safe file with a trigger term in its body triggers', () => {
+  const r = classify([f('packages/client/src/a.tsx', '-fetch("x")', { status: 'removed' })]);
+  assert.equal(r.triggered, true);
+});
+
+test('plan: never overwrites a reviewer failure', () => {
+  const p = plan({ triggered: false, reasons: [] }, { 'review/qa': 'failure', 'review/security': 'failure' });
+  assert.deepEqual(p, []);
 });
 
 test('fail closed: empty, missing patch, bad entry, API ceiling', () => {

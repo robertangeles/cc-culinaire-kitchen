@@ -55,15 +55,15 @@ export function classify(files) {
       for (const [re, why] of TRIGGER_PATHS) if (re.test(p)) reasons.push(`${p}: ${why}`);
       if (!SAFE_PATHS.some((re) => re.test(p))) reasons.push(`${p}: not on the safe list`);
     }
-    if (f.status === 'removed') continue;
     if (typeof f.patch !== 'string') {
       reasons.push(`${name}: no diff available (fail closed)`);
       continue;
     }
+    // Added and removed lines both count. Deleting a security control is a security change.
     const hit = f.patch
       .split('\n')
-      .find((l) => l.startsWith('+') && !l.startsWith('+++') && TRIGGER_CONTENT.test(l));
-    if (hit) reasons.push(`${name}: added line matches a trigger term`);
+      .find((l) => /^[+-]/.test(l) && !/^(\+\+\+|---)/.test(l) && TRIGGER_CONTENT.test(l));
+    if (hit) reasons.push(`${name}: added or removed line matches a trigger term`);
   }
   const unique = [...new Set(reasons)];
   return { triggered: unique.length > 0, reasons: unique };
@@ -74,12 +74,16 @@ const trim = (s) => (s.length > 140 ? `${s.slice(0, 137)}...` : s);
 /** Statuses to post for a head SHA. `existing` is the context -> state map already on that SHA. */
 export function plan(result, existing = {}) {
   const out = [];
-  if (existing['review/qa'] !== 'success') {
+  // A verdict a reviewer already posted on this SHA (success or failure) is never overwritten.
+  const final = (c) => existing[c] === 'success' || existing[c] === 'failure';
+  if (!final('review/qa')) {
     out.push({ context: 'review/qa', state: 'pending', description: 'Awaiting QA verdict on this head' });
   }
-  if (!result.triggered) {
+  if (final('review/security')) {
+    // keep the reviewer's verdict
+  } else if (!result.triggered) {
     out.push({ context: 'review/security', state: 'success', description: 'no trigger' });
-  } else if (existing['review/security'] !== 'success') {
+  } else {
     out.push({
       context: 'review/security',
       state: 'pending',
@@ -107,6 +111,14 @@ async function main() {
   const { GITHUB_REPOSITORY: repo, PR_NUMBER: pr, HEAD_SHA: sha } = process.env;
   if (!repo || !pr || !/^[0-9a-f]{40}$/.test(sha ?? '')) throw new Error('missing repo, PR number or head SHA');
 
+  // Bind everything to the event head SHA. If the PR head moved, post nothing:
+  // the newer push has its own event and its own run.
+  const headNow = async () => (await gh(`/repos/${repo}/pulls/${pr}`)).head.sha;
+  if ((await headNow()) !== sha) {
+    console.log(`PR head moved past ${sha}: posting nothing`);
+    return;
+  }
+
   const files = [];
   for (let page = 1; page <= 30; page++) {
     const batch = await gh(`/repos/${repo}/pulls/${pr}/files?per_page=100&page=${page}`);
@@ -120,6 +132,10 @@ async function main() {
   for (const s of history) if (!(s.context in existing)) existing[s.context] = s.state;
 
   const result = classify(files);
+  if ((await headNow()) !== sha) {
+    console.log(`PR head moved past ${sha} while reading files: posting nothing`);
+    return;
+  }
   console.log(`head ${sha}: triggered=${result.triggered}`);
   for (const r of result.reasons.slice(0, 20)) console.log(`  - ${r}`);
   for (const s of plan(result, existing)) {
