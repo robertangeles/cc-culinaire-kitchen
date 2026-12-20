@@ -60,10 +60,14 @@ export function classify(files) {
       continue;
     }
     // Added and removed lines both count. Deleting a security control is a security change.
-    const hit = f.patch
-      .split('\n')
-      .find((l) => /^[+-]/.test(l) && !/^(\+\+\+|---)/.test(l) && TRIGGER_CONTENT.test(l));
-    if (hit) reasons.push(`${name}: added or removed line matches a trigger term`);
+    // The API patch has no file headers, so a line starting "---" or "+++" is content.
+    const changed = f.patch.split('\n').filter((l) => /^[+-]/.test(l));
+    if (changed.length !== f.additions + f.deletions) {
+      reasons.push(`${name}: patch does not account for the reported changes (fail closed)`);
+    }
+    if (changed.some((l) => TRIGGER_CONTENT.test(l))) {
+      reasons.push(`${name}: added or removed line matches a trigger term`);
+    }
   }
   const unique = [...new Set(reasons)];
   return { triggered: unique.length > 0, reasons: unique };
@@ -71,26 +75,89 @@ export function classify(files) {
 
 const trim = (s) => (s.length > 140 ? `${s.slice(0, 137)}...` : s);
 
-/** Statuses to post for a head SHA. `existing` is the context -> state map already on that SHA. */
-export function plan(result, existing = {}) {
+export const CONTEXTS = ['review/qa', 'review/security'];
+export const UNCERTAIN = 'Verdict state uncertain: held for review';
+
+// Descriptions this script writes. Any other status on a context came from a reviewer.
+// A reviewer description that collides with these is read as automation, which is never
+// final, so a collision blocks the gate. It cannot open it.
+const isAutomation = (s) =>
+  s.description === 'no trigger' ||
+  s.description === UNCERTAIN ||
+  s.description === 'Awaiting QA verdict on this head' ||
+  (s.description ?? '').startsWith('Awaiting Security verdict');
+
+const isFinal = (s) => ['success', 'failure', 'error'].includes(s.state);
+
+/**
+ * history: every status on one SHA, newest first. Returns the reviewer verdict for a context
+ * (latest non-automation status, only if final) and the latest status overall.
+ */
+export function readContext(history, context) {
+  const all = history.filter((s) => s.context === context);
+  const reviewer = all.find((s) => !isAutomation(s));
+  return { latest: all[0], verdict: reviewer && isFinal(reviewer) ? reviewer : undefined };
+}
+
+/**
+ * Statuses to post for a head SHA, from the COMPLETE status history (newest first).
+ * A reviewer verdict is never replaced. If automation has since covered it, the verdict is
+ * restored. Returns [] once the state is settled, so the caller can loop until stable.
+ */
+export function plan(result, history = []) {
   const out = [];
-  // A verdict a reviewer already posted on this SHA (success or failure) is never overwritten.
-  const final = (c) => existing[c] === 'success' || existing[c] === 'failure';
-  if (!final('review/qa')) {
-    out.push({ context: 'review/qa', state: 'pending', description: 'Awaiting QA verdict on this head' });
-  }
-  if (final('review/security')) {
-    // keep the reviewer's verdict
-  } else if (!result.triggered) {
-    out.push({ context: 'review/security', state: 'success', description: 'no trigger' });
-  } else {
-    out.push({
-      context: 'review/security',
-      state: 'pending',
-      description: trim(`Awaiting Security verdict: ${result.reasons[0]}`),
-    });
+  const want = {
+    'review/qa': { state: 'pending', description: 'Awaiting QA verdict on this head' },
+    'review/security': result.triggered
+      ? { state: 'pending', description: trim(`Awaiting Security verdict: ${result.reasons[0]}`) }
+      : { state: 'success', description: 'no trigger' },
+  };
+  for (const context of CONTEXTS) {
+    const { latest, verdict } = readContext(history, context);
+    if (verdict) {
+      if (latest !== verdict) out.push({ context, state: verdict.state, description: verdict.description });
+    } else if (!latest || !isAutomation(latest) || latest.state !== want[context].state || latest.description !== want[context].description) {
+      out.push({ context, ...want[context] });
+    }
   }
   return out;
+}
+
+/** Read every page. Throws if the end is not reached, so a partial history is never used. */
+export async function fetchAll(getPage, perPage = 100, maxPages = 30) {
+  const all = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const batch = await getPage(page, perPage);
+    if (!Array.isArray(batch)) throw new Error('unreadable status page (fail closed)');
+    all.push(...batch);
+    if (batch.length < perPage) return all;
+  }
+  throw new Error(`status history longer than ${maxPages} pages (fail closed)`);
+}
+
+/**
+ * Post until the history is stable. GitHub has no compare-and-swap on statuses, so every
+ * write is followed by a full re-read. A reviewer verdict that landed before our write is
+ * restored. If it does not settle in `rounds`, hold both unsettled contexts and throw.
+ */
+export async function settle({ result, readHistory, post, rounds = 4, log = () => {} }) {
+  for (let i = 0; i < rounds; i++) {
+    const writes = plan(result, await readHistory());
+    if (writes.length === 0) return;
+    for (const s of writes) {
+      log(`post ${s.context}=${s.state} (${s.description})`);
+      await post(s);
+    }
+  }
+  const history = await readHistory();
+  if (plan(result, history).length === 0) return;
+  for (const context of CONTEXTS) {
+    const { latest, verdict } = readContext(history, context);
+    if (!verdict || latest !== verdict) {
+      await post({ context, state: 'pending', description: UNCERTAIN });
+    }
+  }
+  throw new Error('status history did not settle (fail closed)');
 }
 
 async function gh(path, init = {}) {
@@ -126,11 +193,6 @@ async function main() {
     if (batch.length < 100) break;
   }
 
-  // Latest status per context on this exact SHA. Never downgrade a verdict already posted here.
-  const existing = {};
-  const history = await gh(`/repos/${repo}/commits/${sha}/statuses?per_page=100`);
-  for (const s of history) if (!(s.context in existing)) existing[s.context] = s.state;
-
   const result = classify(files);
   if ((await headNow()) !== sha) {
     console.log(`PR head moved past ${sha} while reading files: posting nothing`);
@@ -138,10 +200,13 @@ async function main() {
   }
   console.log(`head ${sha}: triggered=${result.triggered}`);
   for (const r of result.reasons.slice(0, 20)) console.log(`  - ${r}`);
-  for (const s of plan(result, existing)) {
-    console.log(`post ${s.context}=${s.state} (${s.description})`);
-    await gh(`/repos/${repo}/statuses/${sha}`, { method: 'POST', body: JSON.stringify(s) });
-  }
+  // Full status history on this exact SHA, re-read after every write. Never downgrade a verdict.
+  await settle({
+    result,
+    log: console.log,
+    readHistory: () => fetchAll((page, n) => gh(`/repos/${repo}/commits/${sha}/statuses?per_page=${n}&page=${page}`)),
+    post: (s) => gh(`/repos/${repo}/statuses/${sha}`, { method: 'POST', body: JSON.stringify(s) }),
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
