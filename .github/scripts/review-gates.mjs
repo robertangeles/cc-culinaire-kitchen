@@ -6,6 +6,12 @@
 // QA and Security own review/qa and review/security. This script never reads or writes them, so
 // it cannot copy, cover or restore a reviewer verdict. Security reads review/classify and the
 // file list, then posts its own verdict. review/classify must not be a required check.
+//
+// Short Security acknowledgement procedure. A success status names the base it compared, in its
+// description: "no trigger, base <40-hex SHA>". The status sits on the head SHA. Security may use
+// the short path only when that status exists on the PR's current head AND its base SHA equals the
+// PR's current base SHA. A missing status, a pending status, a description without a base SHA or a
+// different base routes to full Security review. The base can move with no new head event.
 
 import { pathToFileURL } from 'node:url';
 
@@ -44,15 +50,14 @@ export function walkPatch(patch) {
   const lines = patch.split('\n');
   if (lines.at(-1) === '') lines.pop();
   const out = { added: [], removed: [] };
-  let old = 0;
-  let now = 0;
+  let [old, now, hunks] = [0, 0, 0];
   for (const line of lines) {
     const c = line[0];
-    if (c === '\\') continue; // "\ No newline at end of file"
+    if (line === '\\ No newline at end of file') continue; // the one marker git writes. Any other "\" line fails below
     if (old === 0 && now === 0) {
       const m = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
       if (!m) return null;
-      [old, now] = [Number(m[1] ?? 1), Number(m[2] ?? 1)];
+      [old, now, hunks] = [Number(m[1] ?? 1), Number(m[2] ?? 1), hunks + 1];
       continue;
     }
     if (c !== '+') old--;
@@ -61,7 +66,7 @@ export function walkPatch(patch) {
     else if (c === '-') out.removed.push(line);
     else if (c !== ' ') return null; // counters only fall, so an overrun can never come back to 0
   }
-  return old === 0 && now === 0 ? out : null;
+  return hunks > 0 && old === 0 && now === 0 ? out : null; // no hunk at all is blank evidence
 }
 
 /** Completeness of the compare response for BASE...HEAD. Returns reasons, empty when complete. */
@@ -87,7 +92,12 @@ export function classify(files) {
       reasons.push('unreadable file entry (fail closed)');
       continue;
     }
-    const paths = f.previous_filename ? [name, f.previous_filename] : [name];
+    // A rename or copy must name a different old path. Without it the old path cannot be checked.
+    const prev = f.previous_filename;
+    if (['renamed', 'copied'].includes(f.status) && (typeof prev !== 'string' || prev === '' || prev === name)) {
+      reasons.push(`${name}: ${f.status} without a valid previous path (fail closed)`);
+    }
+    const paths = typeof prev === 'string' && prev !== '' ? [name, prev] : [name];
     for (const p of paths) {
       for (const [re, why] of TRIGGER_PATHS) if (re.test(p)) reasons.push(`${p}: ${why}`);
       if (!SAFE_PATHS.some((re) => re.test(p))) reasons.push(`${p}: not on the safe list`);
@@ -111,10 +121,11 @@ export function classify(files) {
 }
 
 /** The one status this script posts. Advisory: Security reads it, then posts its own verdict. */
-export const statusFor = (reasons) =>
-  reasons.length === 0
-    ? { state: 'success', description: 'no trigger' }
-    : { state: 'pending', description: `Security review needed: ${reasons[0]}`.slice(0, 140) };
+/** A success carries the compared base SHA. A missing or malformed base cannot succeed. */
+export const statusFor = (reasons, base) =>
+  reasons.length === 0 && /^[0-9a-f]{40}$/.test(base ?? '')
+    ? { state: 'success', description: `no trigger, base ${base}` }
+    : { state: 'pending', description: `Security review needed: ${reasons[0] ?? 'base SHA missing (fail closed)'}`.slice(0, 140) };
 
 async function gh(path, init = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
@@ -147,7 +158,7 @@ export async function main(env = process.env) {
   const reasons = [...checkCompare(cmp, head), ...classify(cmp.files).reasons];
   if (!(await current())) return console.log(`PR moved past ${base}...${head} while reading: posting nothing`);
 
-  const status = statusFor(reasons);
+  const status = statusFor(reasons, base);
   console.log(`head ${head}: ${status.state}`);
   for (const r of reasons.slice(0, 20)) console.log(`  - ${r}`);
   // The only write. It names one context and never reads a reviewer status.

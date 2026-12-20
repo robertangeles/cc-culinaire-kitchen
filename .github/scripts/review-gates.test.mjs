@@ -34,6 +34,18 @@ test('a rename out of a trigger path triggers', () => {
   assert.match(r.reasons.join(), /schema/);
 });
 
+test('a rename or copy without a valid previous path fails closed, with it the old path is checked', () => {
+  for (const status of ['renamed', 'copied']) {
+    for (const previous_filename of [undefined, '', null, 42, UI]) {
+      const r = classify([f(UI, ['+x'], { status, previous_filename })]);
+      assert.match(r.reasons.join(), /without a valid previous path/, `${status} ${previous_filename}`);
+    }
+    assert.equal(triggered(f(UI, ['+x'], { status, previous_filename: 'docs/old.md' })), false);
+    assert.match(classify([f(UI, ['+x'], { status, previous_filename: 'packages/server/src/db/schema.ts' })]).reasons.join(), /schema/);
+  }
+  assert.equal(triggered(f(UI, ['+x'], { status: 'modified' })), false);
+});
+
 test('trigger terms in added or removed lines inside a safe path trigger', () => {
   assert.equal(triggered(f(UI, ['+fetch("https://x")'])), true);
   assert.equal(triggered(f(UI, ['-const token = 1;', '+const a = 1;'])), true);
@@ -84,7 +96,8 @@ test('compare evidence: a complete comparison passes and each gap fails closed',
 });
 
 test('statusFor: success only with no reasons, otherwise pending with the first reason', () => {
-  assert.deepEqual(statusFor([]), { state: 'success', description: 'no trigger' });
+  assert.deepEqual(statusFor([], 'a'.repeat(40)), { state: 'success', description: `no trigger, base ${'a'.repeat(40)}` });
+  for (const bad of [undefined, '', 'main', 'A'.repeat(40), 'a'.repeat(39)]) assert.equal(statusFor([], bad).state, 'pending', String(bad));
   assert.match(statusFor(['x: y', 'z']).description, /^Security review needed: x: y$/);
   assert.equal(statusFor(['q'.repeat(300)]).description.length, 140);
 });
@@ -97,9 +110,11 @@ const compare = (files = [f('README.md')]) => ({ status: 'ahead', ahead_by: 1, t
 
 function fakeGithub({ prs = [{ head: HEAD, base: BASE }], cmp = compare(), history = [], failOn, onCompare = () => {}, onPost = () => {} } = {}) {
   const posts = [];
+  const requests = [];
   let reads = 0;
   globalThis.fetch = async (url, init = {}) => {
     const { pathname } = new URL(url);
+    requests.push(`${init.method ?? 'GET'} ${pathname}`);
     const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
     if (pathname === '/repos/o/r/pulls/7') {
       const p = prs[Math.min(reads++, prs.length - 1)];
@@ -119,7 +134,7 @@ function fakeGithub({ prs = [{ head: HEAD, base: BASE }], cmp = compare(), histo
     }
     throw new Error(`unmodelled route ${init.method ?? 'GET'} ${pathname}`);
   };
-  return { posts, history };
+  return { posts, history, requests };
 }
 
 test('main: one status to review/classify: success untriggered, pending triggered or incomplete', async () => {
@@ -128,6 +143,24 @@ test('main: one status to review/classify: success untriggered, pending triggere
     await main(ENV);
     assert.deepEqual(g.posts.map((p) => [p.context, p.state]), [[CONTEXT, state]]);
   }
+});
+
+test('main: a success names the published base and head, and no request touches a reviewer verdict', async () => {
+  const g = fakeGithub();
+  await main(ENV);
+  assert.deepEqual(g.posts.map((p) => [p.context, p.state, p.description]), [[CONTEXT, 'success', `no trigger, base ${BASE}`]]);
+  assert.deepEqual(g.requests.filter((r) => r.startsWith('POST')), [`POST /repos/o/r/statuses/${HEAD}`]);
+  assert.equal(g.requests.filter((r) => /statuses|status/.test(r) && !r.startsWith('POST')).length, 0);
+  assert.equal(g.requests.some((r) => /review\/(qa|security)/.test(r)), false);
+  assert.equal(JSON.stringify(g.posts).includes('review/qa'), false);
+  assert.equal(JSON.stringify(g.posts).includes('review/security'), false);
+});
+
+test('main: an incomplete rename posts pending and never success', async () => {
+  const g = fakeGithub({ cmp: compare([f(UI, ['+x'], { status: 'renamed' })]) });
+  await main(ENV);
+  assert.deepEqual(g.posts.map((p) => p.state), ['pending']);
+  assert.match(g.posts[0].description, /without a valid previous path/);
 });
 
 test('main: a stale head, a stale base or a head that moves mid-run posts nothing', async () => {
