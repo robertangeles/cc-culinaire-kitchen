@@ -3,21 +3,15 @@
 // safe. Anything else is pending with the first reason. Runs from the base branch
 // (pull_request_target) so a PR cannot edit the rules that judge it. Never checks out PR code.
 //
-// QA and Security own review/qa and review/security. This script never reads or writes them, so
-// it cannot copy, cover or restore a reviewer verdict. Security reads review/classify and the
-// file list, then posts its own verdict. review/classify must not be a required check.
-//
-// Short Security acknowledgement procedure. A success status names the base it compared in its
-// target_url: https://github.com/<repo>/commit/<40-hex base SHA>. The description stays "no trigger".
-// The status sits on the head SHA. Security may use the short path only when that status exists on
-// the PR's current head AND the SHA in its target_url equals the PR's current base SHA. A missing
-// status, a pending status, a target_url without a base SHA or a different base routes to full
-// Security review. The base can move with no new head event.
+// QA and Security own review/qa and review/security. This script never reads or writes them.
+// Security reads review/classify and the file list, then posts its own verdict. review/classify
+// must not be a required check. Short Security acknowledgement: a success names its compared base
+// in target_url (https://github.com/REPO/commit/BASE_SHA). The short path needs that status on the
+// PR's current head AND that SHA equal to the PR's current base. Anything else goes to full review.
 
 import { pathToFileURL } from 'node:url';
 
-// Trigger rules (TEAM.md section 6 and plan step 1.2). Checked on every path,
-// including the old path of a rename. Case-insensitive.
+// Trigger rules (TEAM.md section 6). Checked on every path, also a rename's old path.
 export const TRIGGER_PATHS = [
   [/^\.github\//, 'CI workflow or pipeline script'],
   [/(^|\/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|turbo\.json)$/, 'dependency or build config'],
@@ -30,14 +24,13 @@ export const TRIGGER_PATHS = [
   [/\/(routes|middleware|controllers)\/|socket|server\/src\/index|health|internal/i, 'network exposure'],
 ];
 
-// A file is only eligible for "no trigger" when it matches one of these.
+// Only these paths can be "no trigger".
 export const SAFE_PATHS = [
   /^packages\/client\/src\/.+\.(tsx?|css)$/,
   /^mobile\/(src|app)\/.+\.tsx?$/,
   /^[^/]+\.md$|^docs\/.+\.md$/,
 ];
 
-// Added lines that need a Security look even inside a safe path.
 export const TRIGGER_CONTENT =
   /secret|token|passw|api[_-]?key|authorization|bearer|credential|cookie|jwt|session|process\.env|https?:\/\/|\bfetch\(|axios|XMLHttpRequest|WebSocket|dangerouslySetInnerHTML|\beval\(|new Function|localStorage|AsyncStorage|SecureStore|email|phone/i;
 
@@ -93,7 +86,7 @@ export function classify(files) {
       reasons.push('unreadable file entry (fail closed)');
       continue;
     }
-    // A rename or copy must name a different old path. Without it the old path cannot be checked.
+    // A rename or copy must name a different old path.
     const prev = f.previous_filename;
     if (['renamed', 'copied'].includes(f.status) && (typeof prev !== 'string' || prev === '' || prev === name)) {
       reasons.push(`${name}: ${f.status} without a valid previous path (fail closed)`);
@@ -104,8 +97,7 @@ export function classify(files) {
       if (!SAFE_PATHS.some((re) => re.test(p))) reasons.push(`${p}: not on the safe list`);
     }
     if (!FILE_STATUS.includes(f.status)) reasons.push(`${name}: unknown file status (fail closed)`);
-    // A line starting "---" or "+++" inside a hunk is content. Added and removed totals are
-    // checked apart. Removed lines are inspected too: deleting a security control is a change.
+    // Added and removed totals are checked apart. Removed lines are inspected too.
     const walk = typeof f.patch === 'string' ? walkPatch(f.patch) : null;
     if (!walk) {
       reasons.push(`${name}: no valid diff (fail closed)`);
@@ -121,8 +113,7 @@ export function classify(files) {
   return { triggered: unique.length > 0, reasons: unique };
 }
 
-/** The one status this script posts. Advisory: Security reads it, then posts its own verdict. */
-/** A success carries the compared base SHA in target_url. A missing or malformed base or repo cannot succeed. */
+/** The one advisory status this script posts. A success carries the compared base in target_url. A bad base or repo cannot succeed. */
 export const statusFor = (reasons, base, repo) =>
   reasons.length === 0 && /^[0-9a-f]{40}$/.test(base ?? '') && /^[\w.-]+\/[\w.-]+$/.test(repo ?? '')
     ? { state: 'success', description: 'no trigger', target_url: `https://github.com/${repo}/commit/${base}` }
@@ -147,7 +138,7 @@ export async function main(env = process.env) {
   const sha = /^[0-9a-f]{40}$/;
   if (!repo || !pr || !sha.test(base ?? '') || !sha.test(head ?? '')) throw new Error('missing repo, PR number, base SHA or head SHA');
 
-  // The event is stale if either end moved. The newer event has its own run, so post nothing.
+  // A stale head or base posts nothing: the newer event has its own run.
   const current = async () => {
     const p = await gh(`/repos/${repo}/pulls/${pr}`);
     return p.head.sha === head && p.base.sha === base;
