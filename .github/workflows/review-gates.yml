@@ -1,0 +1,44 @@
+name: Review gates
+
+# Posts review/qa and review/security on the exact head SHA of each PR.
+# QA and Security post their own success on that SHA. A new push moves the head,
+# so earlier verdicts stop counting. Both contexts are required checks on main.
+#
+# pull_request_target runs this file and script from the BASE branch, so a PR
+# cannot weaken them. The job never checks out or runs PR code.
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+concurrency:
+  group: review-gates-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    name: Review gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Self-test classifier
+        run: node --test .github/scripts/review-gates.test.mjs
+
+      - name: Post review statuses
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/review-gates.mjs
