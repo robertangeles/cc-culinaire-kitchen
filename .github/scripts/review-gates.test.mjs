@@ -90,7 +90,7 @@ test('compare evidence: a complete comparison passes and each gap fails closed',
 test('statusFor: success only with no reasons, otherwise pending with the first reason', () => {
   assert.deepEqual(statusFor([], 'a'.repeat(40), 'o/r'), { state: 'success', description: 'no trigger', target_url: `https://github.com/o/r/commit/${'a'.repeat(40)}` });
   for (const bad of [undefined, '', 'main', 'A'.repeat(40), 'a'.repeat(39)]) assert.equal(statusFor([], bad, 'o/r').state, 'pending', String(bad));
-  for (const bad of [undefined, '', 'o', 'o/', '/r', 'o/r/x', 'o/.', 'o/..', 'o/r.git', 'o/r\n']) assert.equal(statusFor([], 'a'.repeat(40), bad).state, 'pending', String(bad));
+  for (const bad of [undefined, '', 'o', 'o/', '/r', 'o/r/x', 'o/.', 'o/..', 'o/...', 'o/r.git', 'o/r\n']) assert.equal(statusFor([], 'a'.repeat(40), bad).state, 'pending', String(bad));
   assert.match(statusFor(['x: y', 'z']).description, /^Security review needed: x: y$/);
   assert.equal(statusFor(['q'.repeat(300)]).description.length, 140);
 });

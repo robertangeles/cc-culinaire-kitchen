@@ -36,7 +36,7 @@ export const TRIGGER_CONTENT =
 
 export const CONTEXT = 'review/classify'; // the only context this script writes
 export const MAX_FILES = 300; // The compare API lists at most 300 files. At or above it the list may be cut off.
-const repoSlug = (r) => typeof r === 'string' && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(r) && !/\/\.{1,2}$/.test(r) && !/\.git$/i.test(r);
+const repoSlug = (r) => typeof r === 'string' && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(r) && !/\/\.+$/.test(r) && !/\.git$/i.test(r);
 const gitPath = (p) => typeof p === 'string' && !/[\x00-\x1f\x7f\\]/.test(p) && p.split('/').every((c) => c !== '' && c !== '.' && c !== '..' && c.toLowerCase() !== '.git');
 const FILE_STATUS = ['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged'];
 
