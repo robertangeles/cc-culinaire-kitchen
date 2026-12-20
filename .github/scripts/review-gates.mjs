@@ -1,11 +1,11 @@
-// Review gates: sets the review/qa and review/security commit statuses on the
-// exact head SHA of a pull request. Runs from the base branch (pull_request_target)
-// so a PR cannot edit the rules that judge it. It never checks out PR code.
+// Review gates: posts one ADVISORY status, review/classify, on the exact head SHA of a pull
+// request. success "no trigger" only when the evidence is complete and EVERY changed file is
+// safe. Anything else is pending with the first reason. Runs from the base branch
+// (pull_request_target) so a PR cannot edit the rules that judge it. Never checks out PR code.
 //
-//   review/qa        pending until QA posts success on this SHA.
-//   review/security  success "no trigger" only when EVERY changed file is on the
-//                    safe list and none hits a trigger rule. Anything else, or any
-//                    uncertainty, stays pending until Security posts a verdict.
+// QA and Security own review/qa and review/security. This script never reads or writes them, so
+// it cannot copy, cover or restore a reviewer verdict. Security reads review/classify and the
+// file list, then posts its own verdict. review/classify must not be a required check.
 
 import { pathToFileURL } from 'node:url';
 
@@ -34,9 +34,46 @@ export const SAFE_PATHS = [
 export const TRIGGER_CONTENT =
   /secret|token|passw|api[_-]?key|authorization|bearer|credential|cookie|jwt|session|process\.env|https?:\/\/|\bfetch\(|axios|XMLHttpRequest|WebSocket|dangerouslySetInnerHTML|\beval\(|new Function|localStorage|AsyncStorage|SecureStore|email|phone/i;
 
-export const MAX_FILES = 3000; // GitHub files API ceiling. At or above it the list may be cut off.
+export const CONTEXT = 'review/classify'; // the only context this script writes
+export const MAX_FILES = 300; // The compare API lists at most 300 files. At or above it the list may be cut off.
+const FILE_STATUS = ['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged'];
 
-/** files: [{filename, previous_filename?, status, patch?}] -> {triggered, reasons} */
+/** Walks an API patch. Every hunk must match its "@@ -a,b +c,d @@" header, so a truncated or padded
+ * patch is rejected. Returns the added and removed lines, or null (fail closed). */
+export function walkPatch(patch) {
+  const lines = patch.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  const out = { added: [], removed: [] };
+  let old = 0;
+  let now = 0;
+  for (const line of lines) {
+    const c = line[0];
+    if (c === '\\') continue; // "\ No newline at end of file"
+    if (old === 0 && now === 0) {
+      const m = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (!m) return null;
+      [old, now] = [Number(m[1] ?? 1), Number(m[2] ?? 1)];
+      continue;
+    }
+    if (c !== '+') old--;
+    if (c !== '-') now--;
+    if (c === '+') out.added.push(line);
+    else if (c === '-') out.removed.push(line);
+    else if (c !== ' ') return null; // counters only fall, so an overrun can never come back to 0
+  }
+  return old === 0 && now === 0 ? out : null;
+}
+
+/** Completeness of the compare response for BASE...HEAD. Returns reasons, empty when complete. */
+export function checkCompare(cmp, head) {
+  const reasons = [];
+  if (!/^[0-9a-f]{40}$/.test(cmp?.merge_base_commit?.sha ?? '')) reasons.push('merge base not reported (fail closed)');
+  if (!['ahead', 'diverged'].includes(cmp?.status) || !(cmp?.ahead_by >= 1)) reasons.push(`comparison status ${cmp?.status} (fail closed)`);
+  if (cmp?.commits?.length !== cmp?.total_commits || cmp?.commits?.at(-1)?.sha !== head) reasons.push('head commit not confirmed (fail closed)');
+  return reasons;
+}
+
+/** files: compare API entries [{filename, previous_filename?, status, patch?}] -> {triggered, reasons} */
 export function classify(files) {
   const reasons = [];
   if (!Array.isArray(files) || files.length === 0) {
@@ -55,17 +92,17 @@ export function classify(files) {
       for (const [re, why] of TRIGGER_PATHS) if (re.test(p)) reasons.push(`${p}: ${why}`);
       if (!SAFE_PATHS.some((re) => re.test(p))) reasons.push(`${p}: not on the safe list`);
     }
-    if (typeof f.patch !== 'string') {
-      reasons.push(`${name}: no diff available (fail closed)`);
+    if (!FILE_STATUS.includes(f.status)) reasons.push(`${name}: unknown file status (fail closed)`);
+    // A line starting "---" or "+++" inside a hunk is content. Added and removed totals are
+    // checked apart. Removed lines are inspected too: deleting a security control is a change.
+    const walk = typeof f.patch === 'string' ? walkPatch(f.patch) : null;
+    if (!walk) {
+      reasons.push(`${name}: no valid diff (fail closed)`);
       continue;
     }
-    // Added and removed lines both count. Deleting a security control is a security change.
-    // The API patch has no file headers, so a line starting "---" or "+++" is content.
-    const changed = f.patch.split('\n').filter((l) => /^[+-]/.test(l));
-    if (changed.length !== f.additions + f.deletions) {
-      reasons.push(`${name}: patch does not account for the reported changes (fail closed)`);
-    }
-    if (changed.some((l) => TRIGGER_CONTENT.test(l))) {
+    if (walk.added.length !== f.additions) reasons.push(`${name}: added lines do not match the reported count (fail closed)`);
+    if (walk.removed.length !== f.deletions) reasons.push(`${name}: removed lines do not match the reported count (fail closed)`);
+    if ([...walk.added, ...walk.removed].some((l) => TRIGGER_CONTENT.test(l))) {
       reasons.push(`${name}: added or removed line matches a trigger term`);
     }
   }
@@ -73,92 +110,11 @@ export function classify(files) {
   return { triggered: unique.length > 0, reasons: unique };
 }
 
-const trim = (s) => (s.length > 140 ? `${s.slice(0, 137)}...` : s);
-
-export const CONTEXTS = ['review/qa', 'review/security'];
-export const UNCERTAIN = 'Verdict state uncertain: held for review';
-
-// Descriptions this script writes. Any other status on a context came from a reviewer.
-// A reviewer description that collides with these is read as automation, which is never
-// final, so a collision blocks the gate. It cannot open it.
-const isAutomation = (s) =>
-  s.description === 'no trigger' ||
-  s.description === UNCERTAIN ||
-  s.description === 'Awaiting QA verdict on this head' ||
-  (s.description ?? '').startsWith('Awaiting Security verdict');
-
-const isFinal = (s) => ['success', 'failure', 'error'].includes(s.state);
-
-/**
- * history: every status on one SHA, newest first. Returns the reviewer verdict for a context
- * (latest non-automation status, only if final) and the latest status overall.
- */
-export function readContext(history, context) {
-  const all = history.filter((s) => s.context === context);
-  const reviewer = all.find((s) => !isAutomation(s));
-  return { latest: all[0], verdict: reviewer && isFinal(reviewer) ? reviewer : undefined };
-}
-
-/**
- * Statuses to post for a head SHA, from the COMPLETE status history (newest first).
- * A reviewer verdict is never replaced. If automation has since covered it, the verdict is
- * restored. Returns [] once the state is settled, so the caller can loop until stable.
- */
-export function plan(result, history = []) {
-  const out = [];
-  const want = {
-    'review/qa': { state: 'pending', description: 'Awaiting QA verdict on this head' },
-    'review/security': result.triggered
-      ? { state: 'pending', description: trim(`Awaiting Security verdict: ${result.reasons[0]}`) }
-      : { state: 'success', description: 'no trigger' },
-  };
-  for (const context of CONTEXTS) {
-    const { latest, verdict } = readContext(history, context);
-    if (verdict) {
-      if (latest !== verdict) out.push({ context, state: verdict.state, description: verdict.description });
-    } else if (!latest || !isAutomation(latest) || latest.state !== want[context].state || latest.description !== want[context].description) {
-      out.push({ context, ...want[context] });
-    }
-  }
-  return out;
-}
-
-/** Read every page. Throws if the end is not reached, so a partial history is never used. */
-export async function fetchAll(getPage, perPage = 100, maxPages = 30) {
-  const all = [];
-  for (let page = 1; page <= maxPages; page++) {
-    const batch = await getPage(page, perPage);
-    if (!Array.isArray(batch)) throw new Error('unreadable status page (fail closed)');
-    all.push(...batch);
-    if (batch.length < perPage) return all;
-  }
-  throw new Error(`status history longer than ${maxPages} pages (fail closed)`);
-}
-
-/**
- * Post until the history is stable. GitHub has no compare-and-swap on statuses, so every
- * write is followed by a full re-read. A reviewer verdict that landed before our write is
- * restored. If it does not settle in `rounds`, hold both unsettled contexts and throw.
- */
-export async function settle({ result, readHistory, post, rounds = 4, log = () => {} }) {
-  for (let i = 0; i < rounds; i++) {
-    const writes = plan(result, await readHistory());
-    if (writes.length === 0) return;
-    for (const s of writes) {
-      log(`post ${s.context}=${s.state} (${s.description})`);
-      await post(s);
-    }
-  }
-  const history = await readHistory();
-  if (plan(result, history).length === 0) return;
-  for (const context of CONTEXTS) {
-    const { latest, verdict } = readContext(history, context);
-    if (!verdict || latest !== verdict) {
-      await post({ context, state: 'pending', description: UNCERTAIN });
-    }
-  }
-  throw new Error('status history did not settle (fail closed)');
-}
+/** The one status this script posts. Advisory: Security reads it, then posts its own verdict. */
+export const statusFor = (reasons) =>
+  reasons.length === 0
+    ? { state: 'success', description: 'no trigger' }
+    : { state: 'pending', description: `Security review needed: ${reasons[0]}`.slice(0, 140) };
 
 async function gh(path, init = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
@@ -174,44 +130,33 @@ async function gh(path, init = {}) {
   return res.json();
 }
 
-async function main() {
-  const { GITHUB_REPOSITORY: repo, PR_NUMBER: pr, HEAD_SHA: sha } = process.env;
-  if (!repo || !pr || !/^[0-9a-f]{40}$/.test(sha ?? '')) throw new Error('missing repo, PR number or head SHA');
+export async function main(env = process.env) {
+  const { GITHUB_REPOSITORY: repo, PR_NUMBER: pr, BASE_SHA: base, HEAD_SHA: head } = env;
+  const sha = /^[0-9a-f]{40}$/;
+  if (!repo || !pr || !sha.test(base ?? '') || !sha.test(head ?? '')) throw new Error('missing repo, PR number, base SHA or head SHA');
 
-  // Bind everything to the event head SHA. If the PR head moved, post nothing:
-  // the newer push has its own event and its own run.
-  const headNow = async () => (await gh(`/repos/${repo}/pulls/${pr}`)).head.sha;
-  if ((await headNow()) !== sha) {
-    console.log(`PR head moved past ${sha}: posting nothing`);
-    return;
-  }
+  // The event is stale if either end moved. The newer event has its own run, so post nothing.
+  const current = async () => {
+    const p = await gh(`/repos/${repo}/pulls/${pr}`);
+    return p.head.sha === head && p.base.sha === base;
+  };
+  if (!(await current())) return console.log(`PR moved past ${base}...${head}: posting nothing`);
 
-  const files = [];
-  for (let page = 1; page <= 30; page++) {
-    const batch = await gh(`/repos/${repo}/pulls/${pr}/files?per_page=100&page=${page}`);
-    files.push(...batch);
-    if (batch.length < 100) break;
-  }
+  // Immutable evidence: a comparison of two commit SHAs cannot change under us.
+  const cmp = await gh(`/repos/${repo}/compare/${base}...${head}`);
+  const reasons = [...checkCompare(cmp, head), ...classify(cmp.files).reasons];
+  if (!(await current())) return console.log(`PR moved past ${base}...${head} while reading: posting nothing`);
 
-  const result = classify(files);
-  if ((await headNow()) !== sha) {
-    console.log(`PR head moved past ${sha} while reading files: posting nothing`);
-    return;
-  }
-  console.log(`head ${sha}: triggered=${result.triggered}`);
-  for (const r of result.reasons.slice(0, 20)) console.log(`  - ${r}`);
-  // Full status history on this exact SHA, re-read after every write. Never downgrade a verdict.
-  await settle({
-    result,
-    log: console.log,
-    readHistory: () => fetchAll((page, n) => gh(`/repos/${repo}/commits/${sha}/statuses?per_page=${n}&page=${page}`)),
-    post: (s) => gh(`/repos/${repo}/statuses/${sha}`, { method: 'POST', body: JSON.stringify(s) }),
-  });
+  const status = statusFor(reasons);
+  console.log(`head ${head}: ${status.state}`);
+  for (const r of reasons.slice(0, 20)) console.log(`  - ${r}`);
+  // The only write. It names one context and never reads a reviewer status.
+  await gh(`/repos/${repo}/statuses/${head}`, { method: 'POST', body: JSON.stringify({ ...status, context: CONTEXT }) });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((e) => {
-    console.error(e.message); // fail closed: no status posted, required check stays blocked
+    console.error(e.message); // fail closed: no status posted, Security reviews in full
     process.exit(1);
   });
 }

@@ -1,205 +1,181 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, plan, fetchAll, settle, MAX_FILES, UNCERTAIN } from './review-gates.mjs';
+import { readFileSync } from 'node:fs';
+import { CONTEXT, MAX_FILES, checkCompare, classify, main, statusFor, walkPatch } from './review-gates.mjs';
 
-const count = (patch, re) => patch.split('\n').filter((l) => re.test(l)).length;
-const f = (filename, patch = '+const a = 1;', extra = {}) => ({
-  filename,
-  status: 'modified',
-  patch,
-  additions: count(patch, /^\+/),
-  deletions: count(patch, /^-/),
-  ...extra,
+mock.method(console, 'log', () => {});
+
+// A valid one-hunk patch from lines such as '+a', '-b', ' c'.
+const count = (lines, c) => lines.filter((l) => l[0] === c).length;
+const hunk = (...lines) => [`@@ -1,${lines.length - count(lines, '+')} +1,${lines.length - count(lines, '-')} @@`, ...lines].join('\n');
+const f = (filename, lines = ['+const a = 1;'], extra = {}) => ({ filename, status: 'modified', patch: hunk(...lines), additions: count(lines, '+'), deletions: count(lines, '-'), ...extra });
+const triggered = (...files) => classify(files).triggered;
+const UI = 'packages/client/src/a.tsx';
+
+test('plain UI and docs-only changes are untriggered', () => {
+  assert.equal(triggered(f('packages/client/src/components/inventory/ConsumptionLogger.tsx')), false);
+  assert.equal(triggered(f('README.md')), false);
 });
 
-// Synthetic status history, newest first.
-const st = (context, state, description) => ({ context, state, description });
-const QA_WAIT = 'Awaiting QA verdict on this head';
-
-test('plain UI change is untriggered', () => {
-  const r = classify([f('packages/client/src/components/inventory/ConsumptionLogger.tsx')]);
-  assert.equal(r.triggered, false);
+test('every trigger path triggers, also inside a mixed diff', () => {
+  for (const path of [
+    '.github/workflows/ci.yml', '.github/scripts/review-gates.mjs', 'pnpm-lock.yaml', 'packages/client/package.json',
+    'packages/server/src/migrations/0011_x.sql', 'packages/server/src/db/schema.ts', 'packages/server/src/middleware/auth.ts',
+    'packages/server/src/services/tenantScope.ts', 'packages/server/src/routes/prep.ts', 'mobile/src/auth/session.ts',
+    'mobile/.env.example', 'scripts/db-bootstrap.mjs',
+  ]) {
+    assert.equal(triggered(f(path)), true, path);
+    assert.equal(triggered(f('README.md'), f(path)), true, path);
+  }
 });
 
-test('docs-only change is untriggered', () => assert.equal(classify([f('README.md')]).triggered, false));
-
-for (const [name, path] of [
-  ['workflow', '.github/workflows/ci.yml'],
-  ['workflow script', '.github/scripts/review-gates.mjs'],
-  ['lockfile', 'pnpm-lock.yaml'],
-  ['package.json', 'packages/client/package.json'],
-  ['migration', 'packages/server/src/migrations/0011_x.sql'],
-  ['schema', 'packages/server/src/db/schema.ts'],
-  ['auth middleware', 'packages/server/src/middleware/auth.ts'],
-  ['tenant code', 'packages/server/src/services/tenantScope.ts'],
-  ['route', 'packages/server/src/routes/prep.ts'],
-  ['mobile auth', 'mobile/src/auth/session.ts'],
-  ['env file', 'mobile/.env.example'],
-  ['unknown path', 'scripts/db-bootstrap.mjs'],
-]) {
-  test(`trigger: ${name}`, () => assert.equal(classify([f(path)]).triggered, true));
-}
-
-test('one triggered file in a mixed diff triggers', () => {
-  const r = classify([f('README.md'), f('pnpm-lock.yaml')]);
-  assert.equal(r.triggered, true);
+test('a rename out of a trigger path triggers', () => {
+  const r = classify([f(UI, ['+x'], { status: 'renamed', previous_filename: 'packages/server/src/db/schema.ts' })]);
+  assert.match(r.reasons.join(), /schema/);
 });
 
-test('rename out of a trigger path triggers', () => {
-  const r = classify([f('packages/client/src/a.tsx', '+x', { status: 'renamed', previous_filename: 'packages/server/src/db/schema.ts' })]);
-  assert.equal(r.triggered, true);
+test('trigger terms in added or removed lines inside a safe path trigger', () => {
+  assert.equal(triggered(f(UI, ['+fetch("https://x")'])), true);
+  assert.equal(triggered(f(UI, ['-const token = 1;', '+const a = 1;'])), true);
+  assert.equal(triggered(f(UI, ['--- token = 1', '+const a = 1;'])), true);
 });
 
-test('trigger term in an added line inside a safe path triggers', () => {
-  assert.equal(classify([f('packages/client/src/a.tsx', '+fetch("https://x")')]).triggered, true);
+test('removed files are inspected by path and by body', () => {
+  const gone = (name, line) => f(name, [line], { status: 'removed', patch: `@@ -1 +0,0 @@\n${line}` });
+  assert.equal(triggered(gone('packages/server/src/middleware/auth.ts', '-x')), true);
+  assert.equal(triggered(gone(UI, '-fetch("x")')), true);
 });
 
-test('trigger term in a removed line triggers', () => {
-  assert.equal(classify([f('packages/client/src/a.tsx', '-const token = 1;\n+const a = 1;')]).triggered, true);
-});
-
-test('removed file on a trigger path triggers', () => {
-  const r = classify([f('packages/server/src/middleware/auth.ts', '-x', { status: 'removed' })]);
-  assert.equal(r.triggered, true);
-});
-
-test('removed safe file with a trigger term in its body triggers', () => {
-  const r = classify([f('packages/client/src/a.tsx', '-fetch("x")', { status: 'removed' })]);
-  assert.equal(r.triggered, true);
-});
-
-test('plan: never overwrites a reviewer failure', () => {
-  const p = plan({ triggered: false, reasons: [] }, [st('review/qa', 'failure', 'QA: broken'), st('review/security', 'failure', 'Sec: no')]);
-  assert.deepEqual(p, []);
-});
-
-test('removed line starting with "--" is still inspected', () => {
-  assert.equal(classify([f('packages/client/src/a.tsx', '--- token = 1\n+const a = 1;')]).triggered, true);
-});
-
-test('patch that does not account for reported changes fails closed', () => {
-  const r = classify([f('packages/client/src/a.tsx', '+const a = 1;', { additions: 5 })]);
-  assert.equal(r.triggered, true);
-  assert.match(r.reasons.join(), /does not account/);
-  assert.equal(classify([f('packages/client/src/a.tsx', '+x', { additions: undefined })]).triggered, true);
-});
-
-test('fail closed: empty, missing patch, bad entry, API ceiling', () => {
+test('fail closed: empty, missing patch, bad entry, unknown status, API ceiling', () => {
   assert.equal(classify([]).triggered, true);
   assert.equal(classify(undefined).triggered, true);
-  assert.equal(classify([{ filename: 'packages/client/src/a.tsx', status: 'modified' }]).triggered, true);
-  assert.equal(classify([{ status: 'modified' }]).triggered, true);
-  const many = Array.from({ length: MAX_FILES }, (_, i) => f(`packages/client/src/c${i}.tsx`));
-  assert.equal(classify(many).triggered, true);
+  assert.equal(triggered({ filename: UI, status: 'modified' }), true);
+  assert.equal(triggered({ status: 'modified' }), true);
+  assert.equal(triggered(f(UI, ['+x'], { status: 'weird' })), true);
+  assert.equal(classify(Array.from({ length: MAX_FILES }, (_, i) => f(`packages/client/src/c${i}.tsx`))).triggered, true);
 });
 
-test('plan: untriggered posts qa pending and security success', () => {
-  assert.deepEqual(plan({ triggered: false, reasons: [] }).map((s) => `${s.context}=${s.state}`), [
-    'review/qa=pending',
-    'review/security=success',
-  ]);
+test('additions and removals are checked apart: a right total with a wrong split triggers', () => {
+  const lines = ['+a', '-b'];
+  assert.match(classify([f(UI, lines, { additions: 2, deletions: 0 })]).reasons.join(), /added lines do not match/);
+  assert.match(classify([f(UI, lines, { additions: 0, deletions: 2 })]).reasons.join(), /removed lines do not match/);
+  assert.equal(triggered(f(UI, lines, { additions: undefined })), true);
+  assert.equal(triggered(f(UI, lines)), false);
 });
 
-test('plan: triggered posts security pending, never success', () => {
-  const p = plan({ triggered: true, reasons: ['x: y'] });
-  assert.equal(p.find((s) => s.context === 'review/security').state, 'pending');
+test('walkPatch accepts several hunks and rejects missing, short, padded or bad hunks', () => {
+  const patch = ['@@ -1,2 +1,2 @@ fn', ' c', '-a', '+b', '@@ -10 +10 @@', '-x', '+y', '\\ No newline at end of file'].join('\n');
+  assert.deepEqual(walkPatch(patch), { added: ['+b', '+y'], removed: ['-a', '-x'] });
+  // Rejected: no header, a truncated hunk, an extra line, a bad line.
+  const h = '@@ -1,2 +1,2 @@';
+  const bad = [['+a'], [h, ' c', '-a'], [h, ' c', '-a', '+b', '+c'], [h, ' c', '-a', '+b', '@@ -1 +1 @@'], [h, ' c', '-a', 'zzz', '+b'], [h, ' c', '', '-a', '+b']];
+  for (const lines of bad) assert.equal(walkPatch(lines.join('\n')), null, lines.join('|'));
 });
 
-test('plan: does not overwrite a verdict already on this SHA', () => {
-  const p = plan({ triggered: true, reasons: ['x'] }, [st('review/qa', 'success', 'QA ok'), st('review/security', 'success', 'Sec ok')]);
-  assert.deepEqual(p, []);
+test('compare evidence: a complete comparison passes and each gap fails closed', () => {
+  const [b, c, d] = ['b', 'c', 'd'].map((x) => x.repeat(40));
+  const ok = { status: 'diverged', ahead_by: 2, total_commits: 2, merge_base_commit: { sha: 'a'.repeat(40) }, commits: [{ sha: c }, { sha: b }] };
+  assert.deepEqual(checkCompare(ok, b), []);
+  for (const gap of [{ merge_base_commit: undefined }, { status: 'behind' }, { ahead_by: 0 }, { total_commits: 3 }, { commits: [{ sha: c }] }, { commits: [] }]) {
+    assert.equal(checkCompare({ ...ok, ...gap }, b).length, 1, JSON.stringify(gap));
+  }
+  assert.equal(checkCompare(ok, d).length, 1);
+  assert.equal(checkCompare(undefined, b).length, 3);
 });
 
-test('plan: automation success is not a reviewer verdict', () => {
-  const p = plan({ triggered: true, reasons: ['x'] }, [st('review/security', 'success', 'no trigger')]);
-  assert.equal(p.find((s) => s.context === 'review/security').state, 'pending');
+test('statusFor: success only with no reasons, otherwise pending with the first reason', () => {
+  assert.deepEqual(statusFor([]), { state: 'success', description: 'no trigger' });
+  assert.match(statusFor(['x: y', 'z']).description, /^Security review needed: x: y$/);
+  assert.equal(statusFor(['q'.repeat(300)]).description.length, 140);
 });
 
-test('plan: restores a reviewer failure that automation covered', () => {
-  const h = [st('review/qa', 'pending', QA_WAIT), st('review/qa', 'failure', 'QA: defect'), st('review/qa', 'pending', QA_WAIT)];
-  assert.deepEqual(plan({ triggered: true, reasons: ['x'] }, h).filter((s) => s.context === 'review/qa'), [
-    { context: 'review/qa', state: 'failure', description: 'QA: defect' },
-  ]);
-});
+// Fake GitHub. Only the PR, the compare and one status POST are modelled. Any other route, such as a
+// status history read, throws, so a test fails if the script ever reads a reviewer status.
+const [BASE, HEAD, MOVED] = ['a', 'b', 'c'].map((x) => x.repeat(40));
+const ENV = { GITHUB_REPOSITORY: 'o/r', PR_NUMBER: '7', BASE_SHA: BASE, HEAD_SHA: HEAD };
+const compare = (files = [f('README.md')]) => ({ status: 'ahead', ahead_by: 1, total_commits: 1, merge_base_commit: { sha: BASE }, commits: [{ sha: HEAD }], files });
 
-test('plan: settled automation state posts nothing more', () => {
-  const h = [st('review/qa', 'pending', QA_WAIT), st('review/security', 'success', 'no trigger')];
-  assert.deepEqual(plan({ triggered: false, reasons: [] }, h), []);
-});
-
-test('fetchAll reads every page', async () => {
-  const pages = [Array(100).fill(1), Array(100).fill(2), Array(7).fill(3)];
-  assert.equal((await fetchAll(async (p) => pages[p - 1])).length, 207);
-});
-
-test('fetchAll fails closed when history is cut off or unreadable', async () => {
-  await assert.rejects(fetchAll(async () => Array(100).fill(1), 100, 3), /fail closed/);
-  await assert.rejects(fetchAll(async () => { throw new Error('GET -> 502'); }), /502/);
-  await assert.rejects(fetchAll(async () => undefined), /fail closed/);
-});
-
-// Fake GitHub: statuses newest first. `onPost` lets a reviewer write between our read and write.
-const fake = (initial, onPost = () => {}) => {
-  const hist = [...initial];
+function fakeGithub({ prs = [{ head: HEAD, base: BASE }], cmp = compare(), history = [], failOn, onCompare = () => {}, onPost = () => {} } = {}) {
   const posts = [];
-  return {
-    hist,
-    posts,
-    readHistory: async () => [...hist],
-    post: async (s) => {
-      hist.unshift({ ...s });
-      posts.push(s);
-      onPost(s, hist);
-    },
+  let reads = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    const { pathname } = new URL(url);
+    const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+    if (pathname === '/repos/o/r/pulls/7') {
+      const p = prs[Math.min(reads++, prs.length - 1)];
+      return reply({ head: { sha: p.head }, base: { sha: p.base } });
+    }
+    if (pathname === `/repos/o/r/compare/${BASE}...${HEAD}`) {
+      if (failOn === 'compare') return reply(null, 502);
+      onCompare(history);
+      return reply(cmp);
+    }
+    if (init.method === 'POST' && pathname === `/repos/o/r/statuses/${HEAD}`) {
+      if (failOn === 'post') return reply(null, 502);
+      posts.push(JSON.parse(init.body));
+      history.unshift(posts.at(-1));
+      onPost(history);
+      return reply(posts.at(-1), 201);
+    }
+    throw new Error(`unmodelled route ${init.method ?? 'GET'} ${pathname}`);
   };
-};
-const TRIG = { triggered: true, reasons: ['x: y'] };
+  return { posts, history };
+}
 
-test('settle: reviewer failure on a later page is preserved (no writes)', async () => {
-  const old = [st('review/qa', 'failure', 'QA: defect'), st('review/security', 'success', 'Sec ok')];
-  const noise = Array.from({ length: 150 }, (_, i) => st('ci/other', 'success', `n${i}`));
-  const g = fake([...noise, ...old]);
-  await settle({ result: TRIG, readHistory: () => fetchAll(async (p, n) => g.hist.slice((p - 1) * n, p * n)), post: g.post });
+test('main: one status to review/classify: success untriggered, pending triggered or incomplete', async () => {
+  for (const [opts, state] of [[{}, 'success'], [{ cmp: compare([f('.github/workflows/ci.yml')]) }, 'pending'], [{ cmp: { ...compare(), merge_base_commit: undefined } }, 'pending']]) {
+    const g = fakeGithub(opts);
+    await main(ENV);
+    assert.deepEqual(g.posts.map((p) => [p.context, p.state]), [[CONTEXT, state]]);
+  }
+});
+
+test('main: a stale head, a stale base or a head that moves mid-run posts nothing', async () => {
+  for (const prs of [[{ head: MOVED, base: BASE }], [{ head: HEAD, base: MOVED }], [{ head: HEAD, base: BASE }, { head: MOVED, base: BASE }]]) {
+    const g = fakeGithub({ prs });
+    await main(ENV);
+    assert.deepEqual(g.posts, []);
+  }
+});
+
+test('main: a 502 on the compare or the post fails and leaves classify unwritten', async () => {
+  for (const failOn of ['compare', 'post']) {
+    const g = fakeGithub({ failOn });
+    await assert.rejects(main(ENV), /502/);
+    assert.deepEqual(g.posts, []);
+  }
+});
+
+test('main: a missing or malformed SHA fails before any request', async () => {
+  const g = fakeGithub();
+  await assert.rejects(main({ ...ENV, BASE_SHA: 'main' }), /missing/);
+  await assert.rejects(main({ ...ENV, HEAD_SHA: undefined }), /missing/);
   assert.deepEqual(g.posts, []);
 });
 
-test('settle: reviewer failure written during our write is restored', async () => {
-  let fired = false;
-  const g = fake([], (s, hist) => {
-    if (!fired && s.context === 'review/qa') {
-      fired = true;
-      hist.splice(1, 0, st('review/qa', 'failure', 'QA: defect')); // reviewer landed just before our write
-    }
-  });
-  await settle({ result: TRIG, readHistory: g.readHistory, post: g.post });
-  const latest = g.hist.find((s) => s.context === 'review/qa');
-  assert.equal(latest.state, 'failure');
-  assert.equal(latest.description, 'QA: defect');
-});
+// Reviewers own review/qa and review/security. Automation must never write, copy, cover or restore a
+// verdict, in either direction, however the writes interleave, and must never read the status history.
+const noise = (n) => Array.from({ length: n }, (_, i) => ({ context: 'ci/other', state: 'success', description: `n${i}` }));
+const qa = (state) => ({ context: 'review/qa', state, description: `QA ${state}` });
+const SCENARIOS = {
+  'overlap-simple: reviewer writes before our post': (s) => ({ onCompare: (h) => h.unshift(qa(s)) }),
+  'overlap-restoration: a newer verdict lands over an older one': (s, o) => ({ history: [qa(o)], onCompare: (h) => h.unshift(qa(s)) }),
+  'read-error-after-write: reviewer writes after our post': (s) => ({ onPost: (h) => h.unshift(qa(s)) }),
+  'paginated and cap: verdict behind 3000 other statuses': (s) => ({ history: [...noise(3000), qa(s)] }),
+};
+for (const seed of ['success', 'failure']) {
+  for (const [name, make] of Object.entries(SCENARIOS)) {
+    test(`reviewer verdict stays effective, ${name} (${seed})`, async () => {
+      const g = fakeGithub(make(seed, seed === 'success' ? 'failure' : 'success'));
+      await main(ENV);
+      assert.deepEqual(g.posts.map((p) => p.context), [CONTEXT]);
+      assert.equal(g.history.find((s) => s.context === 'review/qa').state, seed);
+    });
+  }
+}
 
-test('settle: reviewer failure overshadowing a no-trigger success is restored', async () => {
-  const g = fake([], (s, hist) => {
-    if (s.context === 'review/security' && s.state === 'success' && !hist.some((h) => h.state === 'failure')) {
-      hist.splice(1, 0, st('review/security', 'failure', 'Sec: defect'));
-    }
-  });
-  await settle({ result: { triggered: false, reasons: [] }, readHistory: g.readHistory, post: g.post });
-  assert.equal(g.hist.find((s) => s.context === 'review/security').state, 'failure');
-});
-
-test('settle: a lookup failure writes nothing', async () => {
-  const posts = [];
-  await assert.rejects(settle({ result: TRIG, readHistory: async () => { throw new Error('GET -> 502'); }, post: async (s) => posts.push(s) }), /502/);
-  assert.deepEqual(posts, []);
-});
-
-test('settle: unstable history holds both contexts pending and fails', async () => {
-  // A hostile writer re-covers every verdict so the history never settles.
-  const g = fake([st('review/qa', 'failure', 'QA: defect')], (s, hist) => {
-    if (s.description !== UNCERTAIN) hist.unshift(st('review/qa', 'pending', QA_WAIT));
-  });
-  await assert.rejects(settle({ result: TRIG, readHistory: g.readHistory, post: g.post, rounds: 2 }), /did not settle/);
-  const last = (c) => g.posts.filter((p) => p.context === c).at(-1);
-  assert.equal(last('review/qa').description, UNCERTAIN);
-  assert.equal(last('review/security').state, 'pending');
+test('the script names no reviewer context outside comments', () => {
+  const lines = readFileSync(new URL('./review-gates.mjs', import.meta.url), 'utf8').split('\n');
+  assert.doesNotMatch(lines.filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n'), /review\/(qa|security)/);
+  assert.equal(CONTEXT, 'review/classify');
 });
