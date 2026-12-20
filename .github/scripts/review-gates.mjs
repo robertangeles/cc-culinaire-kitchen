@@ -7,11 +7,12 @@
 // it cannot copy, cover or restore a reviewer verdict. Security reads review/classify and the
 // file list, then posts its own verdict. review/classify must not be a required check.
 //
-// Short Security acknowledgement procedure. A success status names the base it compared, in its
-// description: "no trigger, base <40-hex SHA>". The status sits on the head SHA. Security may use
-// the short path only when that status exists on the PR's current head AND its base SHA equals the
-// PR's current base SHA. A missing status, a pending status, a description without a base SHA or a
-// different base routes to full Security review. The base can move with no new head event.
+// Short Security acknowledgement procedure. A success status names the base it compared in its
+// target_url: https://github.com/<repo>/commit/<40-hex base SHA>. The description stays "no trigger".
+// The status sits on the head SHA. Security may use the short path only when that status exists on
+// the PR's current head AND the SHA in its target_url equals the PR's current base SHA. A missing
+// status, a pending status, a target_url without a base SHA or a different base routes to full
+// Security review. The base can move with no new head event.
 
 import { pathToFileURL } from 'node:url';
 
@@ -121,11 +122,11 @@ export function classify(files) {
 }
 
 /** The one status this script posts. Advisory: Security reads it, then posts its own verdict. */
-/** A success carries the compared base SHA. A missing or malformed base cannot succeed. */
-export const statusFor = (reasons, base) =>
-  reasons.length === 0 && /^[0-9a-f]{40}$/.test(base ?? '')
-    ? { state: 'success', description: `no trigger, base ${base}` }
-    : { state: 'pending', description: `Security review needed: ${reasons[0] ?? 'base SHA missing (fail closed)'}`.slice(0, 140) };
+/** A success carries the compared base SHA in target_url. A missing or malformed base or repo cannot succeed. */
+export const statusFor = (reasons, base, repo) =>
+  reasons.length === 0 && /^[0-9a-f]{40}$/.test(base ?? '') && /^[\w.-]+\/[\w.-]+$/.test(repo ?? '')
+    ? { state: 'success', description: 'no trigger', target_url: `https://github.com/${repo}/commit/${base}` }
+    : { state: 'pending', description: `Security review needed: ${reasons[0] ?? 'base SHA or repo missing (fail closed)'}`.slice(0, 140) };
 
 async function gh(path, init = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
@@ -158,7 +159,7 @@ export async function main(env = process.env) {
   const reasons = [...checkCompare(cmp, head), ...classify(cmp.files).reasons];
   if (!(await current())) return console.log(`PR moved past ${base}...${head} while reading: posting nothing`);
 
-  const status = statusFor(reasons, base);
+  const status = statusFor(reasons, base, repo);
   console.log(`head ${head}: ${status.state}`);
   for (const r of reasons.slice(0, 20)) console.log(`  - ${r}`);
   // The only write. It names one context and never reads a reviewer status.

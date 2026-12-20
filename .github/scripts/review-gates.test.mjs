@@ -84,6 +84,13 @@ test('walkPatch accepts several hunks and rejects missing, short, padded or bad 
   for (const lines of bad) assert.equal(walkPatch(lines.join('\n')), null, lines.join('|'));
 });
 
+test('walkPatch: blank evidence and an unknown backslash marker fail closed, the standard marker passes', () => {
+  for (const p of ['', '\n', '\\ No newline at end of file']) assert.equal(walkPatch(p), null, JSON.stringify(p));
+  assert.equal(walkPatch('@@ -1 +1 @@\n-a\n\\ Unknown marker\n+b'), null);
+  assert.deepEqual(walkPatch('@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b'), { added: ['+b'], removed: ['-a'] });
+  assert.equal(classify([{ filename: UI, status: 'modified', patch: '', additions: 0, deletions: 0 }]).triggered, true);
+});
+
 test('compare evidence: a complete comparison passes and each gap fails closed', () => {
   const [b, c, d] = ['b', 'c', 'd'].map((x) => x.repeat(40));
   const ok = { status: 'diverged', ahead_by: 2, total_commits: 2, merge_base_commit: { sha: 'a'.repeat(40) }, commits: [{ sha: c }, { sha: b }] };
@@ -96,8 +103,9 @@ test('compare evidence: a complete comparison passes and each gap fails closed',
 });
 
 test('statusFor: success only with no reasons, otherwise pending with the first reason', () => {
-  assert.deepEqual(statusFor([], 'a'.repeat(40)), { state: 'success', description: `no trigger, base ${'a'.repeat(40)}` });
-  for (const bad of [undefined, '', 'main', 'A'.repeat(40), 'a'.repeat(39)]) assert.equal(statusFor([], bad).state, 'pending', String(bad));
+  assert.deepEqual(statusFor([], 'a'.repeat(40), 'o/r'), { state: 'success', description: 'no trigger', target_url: `https://github.com/o/r/commit/${'a'.repeat(40)}` });
+  for (const bad of [undefined, '', 'main', 'A'.repeat(40), 'a'.repeat(39)]) assert.equal(statusFor([], bad, 'o/r').state, 'pending', String(bad));
+  assert.equal(statusFor([], 'a'.repeat(40)).state, 'pending');
   assert.match(statusFor(['x: y', 'z']).description, /^Security review needed: x: y$/);
   assert.equal(statusFor(['q'.repeat(300)]).description.length, 140);
 });
@@ -148,7 +156,7 @@ test('main: one status to review/classify: success untriggered, pending triggere
 test('main: a success names the published base and head, and no request touches a reviewer verdict', async () => {
   const g = fakeGithub();
   await main(ENV);
-  assert.deepEqual(g.posts.map((p) => [p.context, p.state, p.description]), [[CONTEXT, 'success', `no trigger, base ${BASE}`]]);
+  assert.deepEqual(g.posts.map((p) => [p.context, p.state, p.description, p.target_url]), [[CONTEXT, 'success', 'no trigger', `https://github.com/o/r/commit/${BASE}`]]);
   assert.deepEqual(g.requests.filter((r) => r.startsWith('POST')), [`POST /repos/o/r/statuses/${HEAD}`]);
   assert.equal(g.requests.filter((r) => /statuses|status/.test(r) && !r.startsWith('POST')).length, 0);
   assert.equal(g.requests.some((r) => /review\/(qa|security)/.test(r)), false);
