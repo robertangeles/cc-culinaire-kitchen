@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { NOW } from "./stockHarness";
-import { dashboard, item, makeStoreRoom } from "./storeRoomHarness";
+import { dashboard, item, makeStoreRoom, storeRoom } from "./storeRoomHarness";
 import { ApiError } from "../src/api/client";
 import { routerMock, searchParams, sessionState } from "../testing/mocks";
 
@@ -259,6 +259,29 @@ describe("item lookup", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
     expect(screen.getByText(/You're offline/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Gin syrup, Spirits, on hand —, not used here" })).toBeTruthy();
+  });
+
+  it("shows current storage areas in venue order on rows and labels, omits stale and absent ones, offline too", async () => {
+    const lime = item({ ingredientId: "i7", ingredientName: "Lime powder", ingredientCategory: "dry_goods", baseUnit: "kg", currentQty: 2.5 });
+    const rows = [lime, item({ ingredientId: "i8", ingredientName: "Lime zest" }), item({ ingredientId: "i9", ingredientName: "Lime leaf" })];
+    const over = { canSeeQty: false, items: rows, areas: [{ storageAreaId: "z", areaName: "Z Prep Shelf" }, { storageAreaId: "a", areaName: "A Cold Room" }], assignments: { i7: ["a", "gone", "z"], i9: ["gone"] } } as NonNullable<Parameters<typeof makeStoreRoom>[0]>;
+    await makeStoreRoom(over);
+    render(<Items />);
+    type("Search the catalogue", "lime");
+    const label = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}, `) });
+    const check = () => {
+      expect(label("Lime powder").getAttribute("aria-label")).toBe("Lime powder, Dry Goods, on hand —, kept in Z Prep Shelf, A Cold Room");
+      expect(within(label("Lime powder")).getByText("Dry Goods · Z Prep Shelf, A Cold Room")).toBeTruthy();
+      for (const n of ["Lime zest", "Lime leaf"]) expect(label(n).getAttribute("aria-label")).toBe(`${n}, Spirits, on hand —`);
+      expect(screen.queryByText(/gone/)).toBeNull();
+    };
+    check();
+    fireEvent.click(label("Lime powder"));
+    expect(routerMock.push).toHaveBeenCalledWith({ pathname: "/item/[ingredientId]", params: { ingredientId: "i7" } });
+    over.readsFail = new ApiError("network");
+    await storeRoom.stock.refresh();
+    await waitFor(() => expect(screen.getByText(/You're offline/)).toBeTruthy());
+    check();
   });
 
   it("shows an item's stock here against par, the server's flag, where it is kept and, for a manager, every location", async () => {
