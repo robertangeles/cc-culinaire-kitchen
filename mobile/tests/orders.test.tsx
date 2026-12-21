@@ -6,6 +6,7 @@ import { returnToScreen, routerMock, searchParams } from "../testing/mocks";
 import { SuggestionBlockSchema, SupplierSchema } from "@culinaire/shared/schemas/purchasing";
 import { ApiError } from "../src/api/client";
 import { COLUMN_WIDTH } from "../src/ui/Screen";
+import { OrdersContextProvider } from "../src/orders/OrdersProvider";
 import { admin, api, confirm, flour, detail, discrepancy, main, memoryKv, order, ordersFor, person, resetApi } from "./ordersHarness";
 
 vi.mock("../src/runtime/appContext", async () => {
@@ -219,6 +220,33 @@ describe("one order", () => {
     await act(async () => held[held.length - 1]!(detail()));
     await waitFor(() => expect(api.items).toHaveBeenCalledTimes(2));
     expect(screen.queryByText(stockText)).toBeNull();
+  });
+
+  it("shows no earlier figure when the scope changes on a mounted same-order screen, until that scope's own detail and items reads succeed", async () => {
+    const first = ordersFor(admin);
+    const second = ordersFor(admin);
+    let current = first.ctx;
+    const view = render(<Order />, { wrapper: ({ children }) => <first.wrapper><OrdersContextProvider value={current}>{children}</OrdersContextProvider></first.wrapper> });
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    const held: Array<(d: ReturnType<typeof detail>) => void> = [];
+    api.detail.mockImplementation(() => new Promise((resolve) => held.push(resolve as (typeof held)[number])));
+    api.items.mockRejectedValue(offline());
+    const calls = api.items.mock.calls.length;
+    current = second.ctx;
+    view.rerender(<Order />);
+    // The new scope's detail read is pending: no figure, and no items read yet.
+    await waitFor(() => expect(held.length).toBe(1));
+    expect(screen.queryByText(stockText)).toBeNull();
+    expect(api.items).toHaveBeenCalledTimes(calls);
+    // Detail succeeds, the items read fails: still no figure.
+    await act(async () => held[0]!(detail()));
+    await waitFor(() => expect(api.items).toHaveBeenCalledTimes(calls + 1));
+    expect(screen.queryByText(stockText)).toBeNull();
+    // A successful items read in the new scope brings them back, true zero included.
+    api.detail.mockResolvedValue(detail());
+    api.items.mockResolvedValue([{ ...flour, currentQty: 0 }]);
+    act(() => returnToScreen());
+    expect(await screen.findByText("In stock 0 kg, par 25 kg")).toBeTruthy();
   });
 
   it("lets an older order read that answers late change nothing: a denial from the latest read stands", async () => {

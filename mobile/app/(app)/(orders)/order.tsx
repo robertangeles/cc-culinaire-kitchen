@@ -36,7 +36,7 @@ function Fact({ label, value }: { label: string; value: string | null }) {
 }
 
 /** One purchase order: what was ordered, what it costs where the server says, and what this person may do with it now. */
-export default function Order() {
+function OrderScreen() {
   const params = useLocalSearchParams<{ poId?: string; notice?: string; info?: string; from?: string }>();
   const poId = asText(params.poId);
   const { state } = useSession();
@@ -270,4 +270,14 @@ export default function Order() {
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
+}
+
+const scopes = new WeakMap<object, number>();
+let scopeCount = 0;
+
+/** The screen for one scope (account, rights and location). A new scope mounts a new screen, so nothing read under the old one is held. */
+export default function Order() {
+  const scope = useOrders();
+  if (!scopes.has(scope)) scopes.set(scope, ++scopeCount);
+  return <OrderScreen key={scopes.get(scope)} />;
 }

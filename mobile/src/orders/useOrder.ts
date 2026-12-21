@@ -24,10 +24,10 @@ export function useOrder(api: OrdersApi, poId: string, known: OrderSummary | und
     setGranted(null);
   }
   const latest = useRef(0);
-  // Which order (and api) this render is for. It moves on every change of either, so a callback made for an earlier scope stays
-  // out of date even when the same order id comes back.
-  const scope = useRef({ poId, api, epoch: 0 });
-  if (scope.current.poId !== poId || scope.current.api !== api) scope.current = { poId, api, epoch: scope.current.epoch + 1 };
+  // Which order this render is for. It moves on every change, so a callback made for an earlier order stays out of date even when the
+  // same order id comes back. A change of api never reaches here: the order screen is mounted again for each scope.
+  const scope = useRef({ poId, epoch: 0 });
+  if (scope.current.poId !== poId) scope.current = { poId, epoch: scope.current.epoch + 1 };
   const epoch = scope.current.epoch;
   const epochNow = useRef(epoch);
   epochNow.current = epoch;
