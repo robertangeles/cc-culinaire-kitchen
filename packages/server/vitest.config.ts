@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     environment: "node",
     globals: true,
+    globalSetup: ["./test/setup/preferredSupplierTrigger.ts"],
     include: ["src/**/*.test.ts"],
     // The integration suites share ONE Postgres with no per-test isolation
     // (they scope by seeded ids). Run test FILES sequentially so an admin-scoped
