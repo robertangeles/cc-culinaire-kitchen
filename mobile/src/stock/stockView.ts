@@ -61,9 +61,18 @@ export const categoryKey = (i: LocationItem) => i.ingredientCategory || "other";
 /** The categories in the list, A to Z by label, one choice each. */
 export const categoryChoices = (items: LocationItem[]) => [...new Set(items.map(categoryKey))].map((value) => ({ value, label: categoryLabel(value) })).sort((a, b) => a.label.localeCompare(b.label));
 
-/** An explicit use filter and a category ("" = all) narrow the items before they are ranked and cut to 50. "default" keeps the rules above. */
-export function findItems(items: LocationItem[], query: string, use: UseFilter = "default", category = ""): LocationItem[] {
-  const inCategory = category ? items.filter((i) => categoryKey(i) === category) : items;
+const ITEM_TYPE_LABELS: Record<string, string> = { KITCHEN_INGREDIENT: "Kitchen Ingredient", FOH_CONSUMABLE: "FOH Consumable", OPERATIONAL_SUPPLY: "Operational Supply" };
+
+/** The web's label for a known item type, else the key with its words capitalised. */
+export const itemTypeLabel = (key: string) => ITEM_TYPE_LABELS[key] ?? key.toLowerCase().replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+/** The item types in the list, A to Z by label, one choice each. Items with no type have no choice: they show under "All types" only. */
+export const itemTypeChoices = (items: LocationItem[]) => [...new Set(items.map((i) => (i.itemType ?? "").trim()).filter(Boolean))].map((value) => ({ value, label: itemTypeLabel(value) })).sort((a, b) => a.label.localeCompare(b.label));
+
+/** An explicit use filter, a category and an item type ("" = all) narrow the items before they are ranked and cut to 50. "default" keeps the rules above. */
+export function findItems(items: LocationItem[], query: string, use: UseFilter = "default", category = "", itemType = ""): LocationItem[] {
+  const ofType = itemType ? items.filter((i) => (i.itemType ?? "").trim() === itemType) : items;
+  const inCategory = category ? ofType.filter((i) => categoryKey(i) === category) : ofType;
   const pool = use === "default" ? inCategory : inCategory.filter((i) => i.activeInd === (use === "here"));
   if (!query.trim()) return pool.filter((i) => use !== "default" || i.activeInd).sort((a, b) => a.ingredientName.localeCompare(b.ingredientName));
   return rankIngredients(query, pool.map((i) => ({ ...i, name: i.ingredientName })), 50);
