@@ -271,7 +271,9 @@ describe("item lookup", () => {
     const label = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}, `) });
     const check = () => {
       expect(label("Lime powder").getAttribute("aria-label")).toBe("Lime powder, Dry Goods, on hand —, kept in Z Prep Shelf, A Cold Room");
-      expect(within(label("Lime powder")).getByText("Dry Goods · Z Prep Shelf, A Cold Room")).toBeTruthy();
+      expect(within(label("Lime powder")).getByText("Dry Goods · Z Prep Shelf")).toBeTruthy();
+      expect(within(label("Lime powder")).getByText("+1")).toBeTruthy();
+      expect(within(label("Lime zest")).queryByText(/^\+\d/)).toBeNull();
       for (const n of ["Lime zest", "Lime leaf"]) expect(label(n).getAttribute("aria-label")).toBe(`${n}, Spirits, on hand —`);
       expect(screen.queryByText(/gone/)).toBeNull();
     };
