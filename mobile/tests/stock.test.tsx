@@ -123,6 +123,30 @@ describe("item lookup", () => {
     expect(routerMock.back).toHaveBeenCalled();
   });
 
+  it("narrows lookup to items used here or not used here, resets, and keeps missing quantities hidden", async () => {
+    await makeStoreRoom({ canSeeQty: false, items: [...items, item({ ingredientId: "i5", ingredientName: "Yuzu", activeInd: false })], catalogue });
+    render(<Items />);
+    const names = () => screen.getAllByRole("button", { name: /, on hand / }).map((b) => b.getAttribute("aria-label")?.split(",")[0]);
+    fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
+    expect(names()).toEqual(["Gin syrup", "Yuzu"]);
+    expect(screen.getByRole("button", { name: /^Yuzu, .*, on hand —, not used here$/ })).toBeTruthy();
+    type("Search the catalogue", "basil");
+    expect(screen.getByText('Nothing in the catalogue matches "basil".')).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Used here" }));
+    expect(names()).toEqual(["Basil"]);
+    fireEvent.click(screen.getByRole("tab", { name: "Default" }));
+    type("Search the catalogue", "");
+    expect(names()).toEqual(["Basil", "Gin"]);
+  });
+
+  it("filters from the phone's copy with no signal", async () => {
+    await makeStoreRoom({ items, catalogue, readsFail: new ApiError("network") });
+    render(<Items />);
+    fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
+    expect(screen.getByText(/You're offline/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Gin syrup, Spirits, on hand —, not used here" })).toBeTruthy();
+  });
+
   it("shows an item's stock here against par, the server's flag, where it is kept and, for a manager, every location", async () => {
     signIn(["inventory:count", "inventory:manage", "inventory:cost"]);
     searchParams.current = { ingredientId: "i1" };

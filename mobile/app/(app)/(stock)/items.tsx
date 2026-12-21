@@ -3,7 +3,8 @@ import { Pressable, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useStock } from "../../../src/stock/StockProvider";
-import { categoryLabel, findItems, qtyText } from "../../../src/stock/stockView";
+import { categoryLabel, findItems, qtyText, type UseFilter } from "../../../src/stock/stockView";
+import { Segmented } from "../../../src/ui/Segmented";
 import { OfflineBanner } from "../../../src/ui/Banner";
 import { Button } from "../../../src/ui/Button";
 import { Column } from "../../../src/ui/Column";
@@ -19,7 +20,8 @@ export default function Items() {
   const router = useRouter();
   const c = useColors();
   const [query, setQuery] = useState("");
-  const found = findItems(snap.items, query);
+  const [use, setUse] = useState<UseFilter>("default");
+  const found = findItems(snap.items, query, use);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
@@ -28,10 +30,11 @@ export default function Items() {
           <Text variant="title">Look up an item</Text>
           {snap.offline ? <OfflineBanner text="You're offline. This is the catalogue as last downloaded." /> : null}
           <TextField label="Search the catalogue" value={query} onChangeText={setQuery} placeholder="Item name" autoCorrect={false} returnKeyType="search" />
+          <Segmented<UseFilter> options={[{ value: "default", label: "Default" }, { value: "here", label: "Used here" }, { value: "not-here", label: "Not used here" }]} value={use} onChange={setUse} />
           {found.length === 0 ? (
             <Surface>
               <View style={{ padding: space.lg }}>
-                <Text variant="muted">{query.trim() ? `Nothing in the catalogue matches "${query.trim()}".` : snap.items.length === 0 ? "The catalogue has not been downloaded to this phone yet." : "No items are in use at this location yet."}</Text>
+                <Text variant="muted">{query.trim() ? `Nothing in the catalogue matches "${query.trim()}".` : snap.items.length === 0 ? "The catalogue has not been downloaded to this phone yet." : use === "not-here" ? "Every item in the catalogue is used here." : "No items are in use at this location yet."}</Text>
               </View>
             </Surface>
           ) : (
