@@ -3,7 +3,7 @@ import { Modal, Pressable, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useStock } from "../../../src/stock/StockProvider";
-import { categoryChoices, categoryLabel, findItems, itemTypeChoices, itemTypeLabel, qtyText, type UseFilter } from "../../../src/stock/stockView";
+import { areasOf, categoryChoices, categoryLabel, findItems, itemTypeChoices, itemTypeLabel, qtyText, type UseFilter } from "../../../src/stock/stockView";
 import { Segmented } from "../../../src/ui/Segmented";
 import { OfflineBanner } from "../../../src/ui/Banner";
 import { Button } from "../../../src/ui/Button";
@@ -50,11 +50,13 @@ export default function Items() {
             </Surface>
           ) : (
             <Surface>
-              {found.map((item, index) => (
+              {found.map((item, index) => {
+                const kept = areasOf(item.ingredientId, snap.assignments, snap.areas);
+                return (
                 <Pressable
                   key={item.ingredientId}
                   accessibilityRole="button"
-                  accessibilityLabel={`${item.ingredientName}, ${categoryLabel(item.ingredientCategory)}, on hand ${qtyText(item.currentQty, item.baseUnit)}${item.activeInd ? "" : ", not used here"}`}
+                  accessibilityLabel={`${item.ingredientName}, ${categoryLabel(item.ingredientCategory)}, on hand ${qtyText(item.currentQty, item.baseUnit)}${item.activeInd ? "" : ", not used here"}${kept.length ? `, kept in ${kept.join(", ")}` : ""}`}
                   onPress={() => router.push({ pathname: "/item/[ingredientId]", params: { ingredientId: item.ingredientId } })}
                   style={[{ minHeight: size.tap, paddingVertical: space.md, paddingHorizontal: space.lg, gap: 2 }, rowDivider(index, c.border)]}
                 >
@@ -62,9 +64,19 @@ export default function Items() {
                     <Text variant="heading" style={{ flexShrink: 1 }}>{item.ingredientName}</Text>
                     <Text style={{ fontFamily: fontFamily.uiStrong }}>{qtyText(item.currentQty, item.baseUnit)}</Text>
                   </View>
-                  <Text variant="meta">{`${categoryLabel(item.ingredientCategory)}${item.activeInd ? "" : " · not used here"}`}</Text>
+                  {/* One line at every text size. Order: first area, count of the others, then category. The category shrinks first (flexShrink 100), then the area ellipsises, the count stays. The full list is on the item screen and in the label. */}
+                  {kept.length ? (
+                    <View style={{ flexDirection: "row", gap: space.sm }}>
+                      <Text variant="meta" numberOfLines={1} style={{ flexShrink: 1 }}>{kept[0]}</Text>
+                      {kept.length > 1 ? <Text variant="meta">{`+${kept.length - 1}`}</Text> : null}
+                      <Text variant="meta" numberOfLines={1} style={{ flexShrink: 100 }}>{`· ${categoryLabel(item.ingredientCategory)}${item.activeInd ? "" : " · not used here"}`}</Text>
+                    </View>
+                  ) : (
+                    <Text variant="meta">{`${categoryLabel(item.ingredientCategory)}${item.activeInd ? "" : " · not used here"}`}</Text>
+                  )}
                 </Pressable>
-              ))}
+                );
+              })}
             </Surface>
           )}
           {catalogueHasMatch ? null : <Button kind="quiet" label="Not in the catalogue? Ask for it" onPress={() => router.push({ pathname: "/request-new", params: { name: query.trim() } })} />}

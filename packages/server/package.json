@@ -66,6 +66,6 @@
     "socket.io-client": "^4.8.3",
     "tsx": "^4",
     "typescript": "^5.7",
-    "vitest": "^3"
+    "vitest": "^4.1.12"
   }
 }
