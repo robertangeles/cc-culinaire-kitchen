@@ -236,6 +236,28 @@ describe("one order", () => {
     expect(screen.queryByText(stockText)).toBeNull();
   });
 
+  it("lets an action from an earlier visit to this order take no request id: the current visit's denial stands", async () => {
+    const view = render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    let doneSubmit!: (v: unknown) => void;
+    api.submit.mockReturnValue(new Promise((r) => (doneSubmit = r)));
+    await press(button("Submit order"));
+    // Away to P2 and straight back to P1: the read for this visit is pending.
+    const held: Array<{ ok: (d: ReturnType<typeof detail>) => void; fail: (e: unknown) => void }> = [];
+    api.detail.mockImplementation(() => new Promise((ok, fail) => held.push({ ok: ok as (typeof held)[number]["ok"], fail })));
+    searchParams.current = { poId: "P2" };
+    view.rerender(<Order />);
+    searchParams.current = { poId: "P1" };
+    view.rerender(<Order />);
+    await waitFor(() => expect(held.length).toBe(2));
+    // The submit from the first visit finishes while the current read is pending. Its refresh is out of scope: it reads nothing.
+    await act(async () => doneSubmit({ poId: "P1", status: "SENT" }));
+    expect(held.length).toBe(2);
+    // The current read is denied: it takes effect and the figures go.
+    await act(async () => held[1]!.fail(new ApiError("forbidden")));
+    await waitFor(() => expect(screen.queryByText(stockText)).toBeNull());
+  });
+
   it("brings the figures back when a refresh after a failed items read succeeds, and keeps a true zero", async () => {
     api.items.mockRejectedValueOnce(offline());
     render(<Order />, ordersFor(admin));

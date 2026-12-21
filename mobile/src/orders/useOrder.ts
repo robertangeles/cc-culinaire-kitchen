@@ -24,8 +24,13 @@ export function useOrder(api: OrdersApi, poId: string, known: OrderSummary | und
     setGranted(null);
   }
   const latest = useRef(0);
-  const scope = useRef(poId);
-  scope.current = poId;
+  // Which order (and api) this render is for. It moves on every change of either, so a callback made for an earlier scope stays
+  // out of date even when the same order id comes back.
+  const scope = useRef({ poId, api, epoch: 0 });
+  if (scope.current.poId !== poId || scope.current.api !== api) scope.current = { poId, api, epoch: scope.current.epoch + 1 };
+  const epoch = scope.current.epoch;
+  const epochNow = useRef(epoch);
+  epochNow.current = epoch;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -37,22 +42,23 @@ export function useOrder(api: OrdersApi, poId: string, known: OrderSummary | und
   }, []);
 
   const load = useCallback(async (): Promise<OrderDetail | null> => {
-    // An answer to an earlier read, or to another order, changes nothing: it must not lift a denial the latest read set.
+    // A read made for an earlier scope takes no request id and reads nothing: it must not supersede the active scope's read.
+    if (!alive.current || epochNow.current !== epoch) return null;
+    // An answer to an earlier read, or to another scope, changes nothing: it must not lift a denial the latest read set.
     const id = ++latest.current;
-    const current = () => alive.current && id === latest.current && scope.current === poId;
+    const current = () => alive.current && id === latest.current && epochNow.current === epoch;
     try {
       const next = await api.detail(poId);
-      if (current()) {
-        setDetail(next);
-        setGranted({ poId, id });
-        setError(null);
-      }
+      if (!current()) return epochNow.current === epoch ? next : null;
+      setDetail(next);
+      setGranted({ poId, id });
+      setError(null);
       return next;
     } catch (err) {
       if (current()) setError(loadMessage(err));
       return null;
     }
-  }, [api, poId]);
+  }, [api, poId, epoch]);
 
   /** `name` is the action shown as busy, `doing` finishes "... needs a connection". Returns true when it was done. */
   const act = useCallback(
