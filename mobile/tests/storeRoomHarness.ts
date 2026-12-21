@@ -47,6 +47,9 @@ interface Over {
   canSeeQty?: boolean;
   send?: ReturnType<typeof vi.fn>;
   readsFail?: ApiError;
+  /** The location's storage areas and which of them each item is kept in. */
+  areas?: { storageAreaId: string; areaName: string }[];
+  assignments?: Record<string, string[]>;
   /** What `GET /catalog-requests/mine` answers. */
   mine?: CatalogRequest[];
   /** The organisation's catalogue (the location's list holds only items active there). */
@@ -71,7 +74,7 @@ export async function makeStoreRoom(over: Over = {}) {
 
   const transferApi = { list: read(() => over.transfers ?? []), pending: read(() => []), detail: vi.fn(async (id: string) => { if (over.readsFail) throw over.readsFail; const d = over.details?.[id]; if (!d) throw new ApiError("not_found", "Transfer not found", 404, undefined, "NOT_FOUND"); return d; }), items: read(() => visible(items)) } as unknown as TransferApi;
   const transfers = createTransferStore({ api: transferApi, kv, outbox, userId: 1, userName: "Cook", locationId: "L1", locationName: "Main Kitchen", kick, now: () => NOW, newId });
-  const stockApi = { dashboard: read(() => over.dashboard ?? dashboard()), items: read(() => visible(items)), areas: read(() => [{ storageAreaId: "a1", areaName: "Back Bar" }, { storageAreaId: "a2", areaName: "Cool Room" }]), assignments: read(() => ({ i1: ["a1"] })), elsewhere: vi.fn(async () => over.elsewhere ?? []), myRequests: vi.fn(async () => over.mine ?? []) } as unknown as StockApi;
+  const stockApi = { dashboard: read(() => over.dashboard ?? dashboard()), items: read(() => visible(items)), areas: read(() => over.areas ?? [{ storageAreaId: "a1", areaName: "Back Bar" }, { storageAreaId: "a2", areaName: "Cool Room" }]), assignments: read(() => over.assignments ?? { i1: ["a1"] }), elsewhere: vi.fn(async () => over.elsewhere ?? []), myRequests: vi.fn(async () => over.mine ?? []) } as unknown as StockApi;
   const stock = createStockStore({ api: stockApi, catalogue: { items: async () => over.catalogue ?? [], refresh: async () => true }, kv, outbox, userId: 1, locationId: "L1", canSeeQty: over.canSeeQty ?? true, kick, now: () => NOW, newId });
   await Promise.all([transfers.refresh(), stock.refresh()]);
   // "You have" loads in the background: let it land before a screen reads it.
