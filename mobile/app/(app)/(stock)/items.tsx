@@ -26,7 +26,7 @@ export default function Items() {
   const types = itemTypeChoices(snap.items);
   const found = findItems(snap.items, query, use, category, itemType);
   // The filters hid every row, yet the whole catalogue has a match: this is not a catalogue miss, so no new-item request.
-  const filteredOut = found.length === 0 && (use !== "default" || category !== "" || itemType !== "") && (query.trim() !== "" || category !== "" || itemType !== "") && findItems(snap.items, query).length > 0;
+  const filteredOut = found.length === 0 && (use !== "default" || category !== "" || itemType !== "") && (query.trim() !== "" || category !== "" || itemType !== "") && (findItems(snap.items, query, "here").length > 0 || findItems(snap.items, query, "not-here").length > 0);
   const filterText = [itemType && itemTypeLabel(itemType), category && categoryLabel(category), use === "here" ? "used here" : use === "not-here" ? "not used here" : ""].filter(Boolean).join(" ");
 
   return (
@@ -36,7 +36,7 @@ export default function Items() {
           <Text variant="title">Look up an item</Text>
           {snap.offline ? <OfflineBanner text="You're offline. This is the catalogue as last downloaded." /> : null}
           <TextField label="Search the catalogue" value={query} onChangeText={setQuery} placeholder="Item name" autoCorrect={false} returnKeyType="search" />
-          <Segmented<UseFilter> options={[{ value: "default", label: "Default" }, { value: "here", label: "Used here" }, { value: "not-here", label: "Not used here" }]} value={use} onChange={setUse} stacked />
+          <Segmented<UseFilter> options={[{ value: "default", label: "Default" }, { value: "here", label: "Used here" }, { value: "not-here", label: "Not used here" }]} value={use} onChange={setUse} scroll />
           {snap.items.length > 0 ? <Segmented<string> options={[{ value: "", label: "All categories" }, ...categoryChoices(snap.items)]} value={category} onChange={setCategory} scroll /> : null}
           {types.length > 0 ? <Segmented<string> options={[{ value: "", label: "All types" }, ...types]} value={itemType} onChange={setItemType} scroll /> : null}
           {found.length === 0 ? (

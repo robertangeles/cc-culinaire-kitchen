@@ -191,6 +191,22 @@ describe("item lookup", () => {
     expect(screen.queryByText(/\d\s?kg\b/)).toBeNull();
   });
 
+  it("scopes a blank-query empty state when only catalogue rows exist, hides the request, and recovers on type reset", async () => {
+    const only = [{ ingredientId: "u", ingredientName: "Lime spare cups", baseUnit: "each", ingredientCategory: "beverages", itemType: "FOH_CONSUMABLE" }, { ingredientId: "n", ingredientName: "QA napkin", baseUnit: "each", ingredientCategory: "other", itemType: "OPERATIONAL_SUPPLY" }];
+    await makeStoreRoom({ canSeeQty: false, catalogue: only, readsFail: new ApiError("network") });
+    render(<Items />);
+    fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Beverages" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Operational Supply" }));
+    expect(screen.getByText("No Operational Supply Beverages not used here items to show, but the catalogue has items.")).toBeTruthy();
+    expect(screen.queryByText(/Every item in the catalogue is used here/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not in the catalogue? Ask for it" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "All types" }));
+    expect(screen.getByRole("button", { name: "Lime spare cups, Beverages, on hand —, not used here" })).toBeTruthy();
+    // Only the Beverages, not-used-here row returns: Default would hide it and All categories would add the napkin.
+    expect(screen.getAllByRole("button", { name: /, on hand / })).toHaveLength(1);
+  });
+
   it("keeps all 13 categories reachable in one swipeable row so the search hit stays near the top", async () => {
     const many = Array.from({ length: 13 }, (_, n) => item({ ingredientId: `c${n}`, ingredientName: n === 4 ? "Lime powder" : `Thing ${n}`, ingredientCategory: `cat_${String(n).padStart(2, "0")}` }));
     await makeStoreRoom({ items: many });
