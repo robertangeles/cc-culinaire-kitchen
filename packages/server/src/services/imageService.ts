@@ -19,6 +19,7 @@ import { mkdirSync } from "fs";
 import pino from "pino";
 import { v2 as cloudinary } from "cloudinary";
 import { getAllSettings } from "./settingsService.js";
+import { failureMeta } from "../utils/safeFailureLog.js";
 
 const logger = pino({ name: "imageService" });
 
@@ -100,15 +101,13 @@ export async function generateImage(prompt: string, signal?: AbortSignal): Promi
       signal,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.error({ model, prompt: prompt.slice(0, 100), error: msg }, "OpenRouter image API error");
-    throw new Error(`Image generation failed: ${msg}`);
+    logger.error(failureMeta("image_generate", err, { model, stage: "transport" }), "OpenRouter image API error");
+    throw new Error("Image generation failed");
   }
 
   if (!response.ok) {
-    const errorBody = await response.text().catch(() => "");
-    logger.error({ model, status: response.status, error: errorBody }, "OpenRouter image API error");
-    throw new Error(`Image generation failed (${response.status}): ${errorBody}`);
+    logger.error(failureMeta("image_generate", null, { model, stage: "http_status", status: response.status }), "OpenRouter image API error");
+    throw new Error(`Image generation failed (${response.status})`);
   }
 
   const data = await response.json() as {

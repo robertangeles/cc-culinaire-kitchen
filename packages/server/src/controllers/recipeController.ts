@@ -40,6 +40,7 @@ import { recipe as recipeTable, user as userTable } from "../db/schema.js";
 import { eq, and, isNull, isNotNull, sql, inArray } from "drizzle-orm";
 import { getUserOrgContext } from "../services/orgContextService.js";
 import { requestDeadline, afterDeadline } from "../utils/requestDeadline.js";
+import { failureMeta } from "../utils/safeFailureLog.js";
 
 /** Generation chains up to three model calls and a hero image. */
 const GENERATE_TIMEOUT_MS = 150_000;
@@ -112,7 +113,7 @@ export function recipeHandler(domain: RecipeDomain) {
     try {
       kitchenContext = (await buildContextString(userId)) || undefined;
     } catch (err) {
-      logger.warn({ userId, err }, "recipeHandler: failed to load kitchen context");
+      logger.warn(failureMeta("load_kitchen_context", err), "recipeHandler: failed to load kitchen context");
     }
 
     logger.info({ domain, request: body.request.slice(0, 80), userId }, "recipeHandler: generating recipe");
@@ -146,7 +147,7 @@ export function recipeHandler(domain: RecipeDomain) {
         signal: deadline.signal,
       });
     } catch (err) {
-      logger.error({ domain, err }, "recipeHandler: unexpected error during generation");
+      logger.error(failureMeta("generate_recipe", err, { domain }), "recipeHandler: unexpected error during generation");
       const toSend = afterDeadline(err, deadline);
       if (toSend) next(toSend);
       return false;
@@ -558,7 +559,7 @@ export async function handleRefineRecipe(
       changeSummary: result.changeSummary,
     });
   } catch (err) {
-    logger.error({ err }, "handleRefineRecipe: refinement failed");
+    logger.error(failureMeta("refine_recipe", err), "handleRefineRecipe: refinement failed");
     const toSend = afterDeadline(err, deadline);
     if (toSend) next(toSend);
   }
@@ -760,7 +761,7 @@ export async function handleRegenerateImages(
       } catch (err) {
         failed++;
         results.push({ title: r.title, status: `error: ${err instanceof Error ? err.message : "unknown"}` });
-        logger.warn({ err, recipeId: r.recipeId }, "Image regeneration failed");
+        logger.warn(failureMeta("regenerate_image_batch", err, { recipeId: r.recipeId }), "Image regeneration failed");
       }
     }
 
@@ -832,7 +833,7 @@ export async function handleRegenerateImage(
     logger.info({ recipeId, title: recipe.title }, "Single recipe image regenerated");
     res.json({ imageUrl: generated.url });
   } catch (err) {
-    logger.error({ err }, "handleRegenerateImage: image regeneration failed");
+    logger.error(failureMeta("regenerate_image", err), "handleRegenerateImage: image regeneration failed");
     const toSend = afterDeadline(err, deadline);
     if (toSend) next(toSend);
   }
