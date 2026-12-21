@@ -10,7 +10,7 @@ import { DiscrepancyRows } from "../../../src/orders/DiscrepancyRows";
 import { WaitBadge } from "../../../src/orders/OrderRow";
 import { shareOrderPdf } from "../../../src/orders/orderPdf";
 import { useOrders } from "../../../src/orders/OrdersProvider";
-import { APPROVE_BLOCKED, calendarDay, dayLabel, itemCount, lineFacts, money, orderActions, receipt, statusLabel } from "../../../src/orders/orderView";
+import { APPROVE_BLOCKED, calendarDay, dayLabel, itemCount, lineFacts, lineStock, money, type LocationItems, orderActions, receipt, statusLabel } from "../../../src/orders/orderView";
 import { useOrder } from "../../../src/orders/useOrder";
 import { OfflineBanner } from "../../../src/ui/Banner";
 import { Button } from "../../../src/ui/Button";
@@ -36,7 +36,7 @@ function Fact({ label, value }: { label: string; value: string | null }) {
 }
 
 /** One purchase order: what was ordered, what it costs where the server says, and what this person may do with it now. */
-export default function Order() {
+function OrderScreen() {
   const params = useLocalSearchParams<{ poId?: string; notice?: string; info?: string; from?: string }>();
   const poId = asText(params.poId);
   const { state } = useSession();
@@ -44,11 +44,12 @@ export default function Order() {
   const { confirm: confirmPerson } = useAppLock();
   const router = useRouter();
   const c = useColors();
-  const { order, lines, detail, error, busy, notice, setNotice, load, act } = useOrder(api, poId, known(poId));
+  const { order, lines, detail, reads, error, busy, notice, setNotice, load, act } = useOrder(api, poId, known(poId));
   const [refreshing, setRefreshing] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const [toCredit, setToCredit] = useState<Discrepancy[]>([]);
+  const [stock, setStock] = useState<(LocationItems & { poId: string; reads: number }) | null>(null);
 
   // What the screen was opened to say: what went wrong (a draft saved but not submitted), or what to know (items a reorder left out).
   const bad = asText(params.notice);
@@ -58,6 +59,17 @@ export default function Order() {
   }, [said, bad, setNotice]);
 
   const supplierId = detail?.supplierId;
+  const orderLocation = detail?.storeLocationId;
+  // One read of this order's own location for stock and par, repeated after every order read. If it fails the lines show none: nothing else stands in.
+  // A result belongs to the order read (`reads`) it followed: it is shown only with that read and only while the order still revalidates.
+  const detailOrder = detail?.poId;
+  useEffect(() => {
+    if (!detail || !orderLocation || detailOrder !== poId || reads === null) return;
+    let live = true;
+    api.items(orderLocation).then((items) => live && setStock({ poId, locationId: orderLocation, items, reads }), () => {});
+    return () => void (live = false);
+  }, [api, poId, orderLocation, detail, detailOrder, reads]);
+  const stockNow = stock && stock.poId === poId && stock.reads === reads && !error ? stock : null;
   const received = detail?.status === "RECEIVED" || detail?.status === "PARTIAL_RECEIVED";
   const loadCredits = useCallback(async () => {
     if (!rights.credit || !received || !supplierId) return setToCredit([]);
@@ -199,12 +211,14 @@ export default function Order() {
                 <Surface>
                   {lines.map((line, i) => {
                     const f = lineFacts(line);
+                    const onHand = detail ? lineStock(line, detail.storeLocationId, stockNow) : null;
                     return (
                       <View key={line.lineId} style={[{ paddingVertical: space.md, paddingHorizontal: space.lg, gap: space.xs }, rowDivider(i, c.border)]}>
                         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: space.md }}>
                           <Text variant="heading" style={{ flexShrink: 1 }}>{line.ingredientName ?? "Item"}</Text>
                           <Text style={{ fontFamily: fontFamily.uiStrong }}>{f.ordered}</Text>
                         </View>
+                        {onHand ? <Text variant="meta">{onHand}</Text> : null}
                         {f.price || f.paid ? (
                           <Text variant="meta">
                             {f.price}
@@ -256,4 +270,14 @@ export default function Order() {
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
+}
+
+const scopes = new WeakMap<object, number>();
+let scopeCount = 0;
+
+/** The screen for one scope (account, rights and location). A new scope mounts a new screen, so nothing read under the old one is held. */
+export default function Order() {
+  const scope = useOrders();
+  if (!scopes.has(scope)) scopes.set(scope, ++scopeCount);
+  return <OrderScreen key={scopes.get(scope)} />;
 }
