@@ -1,0 +1,47 @@
+name: Review gates
+
+# Posts one advisory status, review/classify, on the exact head SHA of each PR.
+# QA and Security own review/qa and review/security. This job never reads or
+# writes them. review/classify is NOT a required check.
+#
+# pull_request_target runs this file and script from the BASE branch, so a PR
+# cannot weaken them. The job never checks out or runs PR code.
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-gates-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    name: Review gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Self-test classifier
+        run: node --test .github/scripts/review-gates.test.mjs
+
+      - name: Post review/classify
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/review-gates.mjs
