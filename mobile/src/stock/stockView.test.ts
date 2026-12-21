@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { LocationDashboard, LocationItem } from "@culinaire/shared/schemas/storeRoom";
-import { alertLists, areasOf, categoryLabel, findItems, money, qtyText, valueRows } from "./stockView";
+import { alertLists, areasOf, categoryChoices, categoryLabel, findItems, money, qtyText, valueRows, type UseFilter } from "./stockView";
 
 const item = (over: Partial<LocationItem> = {}): LocationItem => ({ ingredientId: "i1", ingredientName: "Salt", ingredientCategory: "dry_goods", itemType: "KITCHEN_INGREDIENT", baseUnit: "kg", parLevel: 10, activeInd: true, currentQty: 2, lastCountedDttm: null, supplierName: null, ...over });
 const dashboard = (over: Partial<LocationDashboard["stockSummary"]> = {}): LocationDashboard => ({
@@ -54,6 +54,20 @@ describe("item lookup", () => {
     const many = Array.from({ length: 60 }, (_, n) => item({ ingredientId: `x${n}`, ingredientName: `Salt ${n}`, activeInd: n >= 55 }));
     expect(findItems(many, "salt", "here")).toHaveLength(5);
     expect(findItems(many, "salt")).toHaveLength(50);
+  });
+
+  it("narrows by category before ranking and the 50 limit, with the use filter and the query", () => {
+    const lime = [item({ ingredientId: "a", ingredientName: "Lime powder" }), item({ ingredientId: "b", ingredientName: "Lime", ingredientCategory: "produce" }), item({ ingredientId: "c", ingredientName: "Lime syrup", activeInd: false }), item({ ingredientId: "d", ingredientName: "Lime peel", ingredientCategory: "" }), item({ ingredientId: "e", ingredientName: "Lime mix", ingredientCategory: "other" })];
+    const names = (query: string, use: UseFilter, category: string) => findItems(lime, query, use, category).map((i) => i.ingredientName);
+    expect(names("", "default", "dry_goods")).toEqual(["Lime powder"]);
+    expect(names("", "not-here", "dry_goods")).toEqual(["Lime syrup"]);
+    expect(names("  LIME ", "here", "dry_goods")).toEqual(["Lime powder"]);
+    expect(names("lime", "default", "other").sort()).toEqual(["Lime mix", "Lime peel"]);
+    expect(names("zzzz", "default", "produce")).toEqual([]);
+    expect(categoryChoices(lime).map((c) => c.label)).toEqual(["Dry Goods", "Other", "Produce"]);
+    const many = [...Array.from({ length: 55 }, (_, n) => item({ ingredientId: `p${n}`, ingredientName: `Lime ${n}`, ingredientCategory: "produce" })), item({ ingredientId: "d1", ingredientName: "Dried lime" })];
+    expect(findItems(many, "lime")).toHaveLength(50);
+    expect(findItems(many, "lime", "default", "dry_goods").map((i) => i.ingredientName)).toEqual(["Dried lime"]);
   });
 
   it("names the areas an item is kept in, in the venue's order", () => {
