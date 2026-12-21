@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, type Mock } from "vitest";
 import type { AppNotification } from "@culinaire/shared/schemas/notifications";
 import { ApiError } from "../api/client";
 import { createOutbox, type OutboxEntry, type OutboxStore } from "../outbox/outbox";
@@ -8,7 +8,7 @@ import { createInboxStore } from "./inboxStore";
 
 const row = (id: string, type = "PO_APPROVED"): AppNotification => ({ notificationId: id, type, payload: { poNumber: id }, relatedEntityType: null, relatedEntityId: null, createdAt: "2026-11-24T10:00:00Z" });
 
-function setup(over: { rows?: AppNotification[]; count?: number; markRead?: ReturnType<typeof vi.fn> } = {}) {
+function setup(over: { rows?: AppNotification[]; count?: number; markRead?: Mock<(notificationId: string) => Promise<void>> } = {}) {
   const entries = new Map<string, OutboxEntry>();
   const store: OutboxStore = { list: async () => [...entries.values()].sort((a, b) => a.createdAt - b.createdAt), put: async (e) => void entries.set(e.id, { ...e }), remove: async (ids) => ids.forEach((i) => entries.delete(i)) };
   const markRead = over.markRead ?? vi.fn(async () => {});
