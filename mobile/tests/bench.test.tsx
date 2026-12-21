@@ -204,7 +204,10 @@ describe("a kitchen's channel", () => {
     press(/^Bo Li, .*Message 1$/);
     press("React Fire");
     expect(sent).toContainEqual(["bench:reaction:add", { messageId: "m1", emoji: "fire" }]);
-    await arrive("bench:reaction:updated", { messageId: "m1", reactions: [{ emoji: "fire", count: 1, userIds: [7] }] });
+    // The server keeps the reaction, so every later read of the room (the second one comes 2.5 s after the join) returns it too.
+    const reactions = [{ emoji: "fire", count: 1, userIds: [7] }];
+    rows = rows.map((m) => (m.messageId === "m1" ? { ...m, reactions } : m));
+    await arrive("bench:reaction:updated", { messageId: "m1", reactions });
     press("Fire, 1, yours");
     expect(sent).toContainEqual(["bench:reaction:remove", { messageId: "m1", emoji: "fire" }]);
   });
