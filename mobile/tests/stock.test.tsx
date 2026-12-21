@@ -167,6 +167,22 @@ describe("item lookup", () => {
     expect(screen.getByText(/You're offline/)).toBeTruthy();
   });
 
+  it("keeps all 13 categories reachable in one swipeable row so the search hit stays near the top", async () => {
+    const many = Array.from({ length: 13 }, (_, n) => item({ ingredientId: `c${n}`, ingredientName: n === 4 ? "Lime powder" : `Thing ${n}`, ingredientCategory: `cat_${String(n).padStart(2, "0")}` }));
+    await makeStoreRoom({ items: many });
+    render(<Items />);
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((t) => t.getAttribute("aria-label")).slice(0, 4)).toEqual(["Default", "Used here", "Not used here", "All categories"]);
+    expect(tabs).toHaveLength(3 + 14);
+    const row = screen.getByRole("tab", { name: "All categories" }).parentElement!;
+    // One row (a single tablist holds every category), set apart from the use selector by its own scroller.
+    expect(row.contains(screen.getByRole("tab", { name: "Cat 12" }))).toBe(true);
+    expect(row.contains(screen.getByRole("tab", { name: "Default" }))).toBe(false);
+    expect(row.parentElement!.contains(screen.getByRole("tab", { name: "Default" }))).toBe(false);
+    type("Search the catalogue", "powder");
+    expect(screen.getAllByRole("button", { name: /, on hand / })).toHaveLength(1);
+  });
+
   it("keeps the new-item request for a true catalogue miss under any filter", async () => {
     await makeStoreRoom({ items, catalogue });
     render(<Items />);

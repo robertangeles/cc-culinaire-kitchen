@@ -35,7 +35,7 @@ export default function Items() {
           {snap.offline ? <OfflineBanner text="You're offline. This is the catalogue as last downloaded." /> : null}
           <TextField label="Search the catalogue" value={query} onChangeText={setQuery} placeholder="Item name" autoCorrect={false} returnKeyType="search" />
           <Segmented<UseFilter> options={[{ value: "default", label: "Default" }, { value: "here", label: "Used here" }, { value: "not-here", label: "Not used here" }]} value={use} onChange={setUse} stacked />
-          {snap.items.length > 0 ? <Segmented<string> options={[{ value: "", label: "All categories" }, ...categoryChoices(snap.items)]} value={category} onChange={setCategory} stacked /> : null}
+          {snap.items.length > 0 ? <Segmented<string> options={[{ value: "", label: "All categories" }, ...categoryChoices(snap.items)]} value={category} onChange={setCategory} scroll /> : null}
           {found.length === 0 ? (
             <Surface>
               <View style={{ padding: space.lg, gap: space.md }}>
