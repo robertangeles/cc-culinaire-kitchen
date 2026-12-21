@@ -164,9 +164,18 @@ describe("a kitchen's channel", () => {
     const { messageId } = sent.find(([e]) => e === "bench:message")![1] as { messageId: string };
     expect(screen.getByText("Sending…")).toBeTruthy();
     expect((screen.getByLabelText("Your message") as HTMLInputElement).value).toBe("");
-    await arrive("bench:message:new", msg(3, { messageId, userId: 7, userName: "Ana", messageBody: "Fish is in" }));
+    // The server stores the message before it broadcasts, so any read after the echo returns it.
+    const stored = msg(3, { messageId, userId: 7, userName: "Ana", messageBody: "Fish is in" });
+    rows = [...rows, stored];
+    await arrive("bench:message:new", stored);
     expect(screen.queryByText("Sending…")).toBeNull();
     expect(screen.getByText("Fish is in")).toBeTruthy();
+    // The scheduled second read (2,500 ms) must keep it once, not sending.
+    const reads = api.messages.mock.calls.length;
+    await waitFor(() => expect(api.messages.mock.calls.length).toBeGreaterThan(reads), { timeout: 2_800 });
+    await settle();
+    expect(screen.getAllByText("Fish is in")).toHaveLength(1);
+    expect(screen.queryByText("Sending…")).toBeNull();
   });
 
   it("without a connection says nothing is sent, and offers to try again only when it is back", async () => {
