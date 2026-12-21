@@ -142,6 +142,22 @@ describe("one order", () => {
     expect(cappedColumn(screen.getByText("Flour"))).toBe(true);
   });
 
+  it("shows the order's own location stock and par under each line, with one read of that location", async () => {
+    render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    expect(api.items).toHaveBeenCalledTimes(1);
+    expect(api.items).toHaveBeenCalledWith("L1");
+  });
+
+  it("shows no stock when the order's location read fails, and leaves the order readable", async () => {
+    api.items.mockRejectedValue(offline());
+    render(<Order />, ordersFor(admin));
+    await screen.findByText("Flour");
+    await waitFor(() => expect(api.items).toHaveBeenCalledWith("L1"));
+    expect(screen.queryByText(/In stock|par 25/)).toBeNull();
+    expect(screen.getByText("$17.50 per bag")).toBeTruthy();
+  });
+
   it("shows no price and no total where the server sent none", async () => {
     api.detail.mockResolvedValue(detail({ totalValue: undefined }, { unitCost: undefined }));
     render(<Order />, ordersFor(admin));

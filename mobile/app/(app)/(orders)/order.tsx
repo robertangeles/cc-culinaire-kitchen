@@ -10,7 +10,7 @@ import { DiscrepancyRows } from "../../../src/orders/DiscrepancyRows";
 import { WaitBadge } from "../../../src/orders/OrderRow";
 import { shareOrderPdf } from "../../../src/orders/orderPdf";
 import { useOrders } from "../../../src/orders/OrdersProvider";
-import { APPROVE_BLOCKED, calendarDay, dayLabel, itemCount, lineFacts, money, orderActions, receipt, statusLabel } from "../../../src/orders/orderView";
+import { APPROVE_BLOCKED, calendarDay, dayLabel, itemCount, lineFacts, lineStock, money, type LocationItems, orderActions, receipt, statusLabel } from "../../../src/orders/orderView";
 import { useOrder } from "../../../src/orders/useOrder";
 import { OfflineBanner } from "../../../src/ui/Banner";
 import { Button } from "../../../src/ui/Button";
@@ -49,6 +49,7 @@ export default function Order() {
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const [toCredit, setToCredit] = useState<Discrepancy[]>([]);
+  const [stock, setStock] = useState<LocationItems | null>(null);
 
   // What the screen was opened to say: what went wrong (a draft saved but not submitted), or what to know (items a reorder left out).
   const bad = asText(params.notice);
@@ -58,6 +59,14 @@ export default function Order() {
   }, [said, bad, setNotice]);
 
   const supplierId = detail?.supplierId;
+  const orderLocation = detail?.storeLocationId;
+  // One read of this order's own location for stock and par. If it fails the lines show none: nothing else stands in.
+  useEffect(() => {
+    if (!orderLocation) return;
+    let live = true;
+    api.items(orderLocation).then((items) => live && setStock({ locationId: orderLocation, items }), () => {});
+    return () => void (live = false);
+  }, [api, orderLocation]);
   const received = detail?.status === "RECEIVED" || detail?.status === "PARTIAL_RECEIVED";
   const loadCredits = useCallback(async () => {
     if (!rights.credit || !received || !supplierId) return setToCredit([]);
@@ -199,12 +208,14 @@ export default function Order() {
                 <Surface>
                   {lines.map((line, i) => {
                     const f = lineFacts(line);
+                    const onHand = detail ? lineStock(line, detail.storeLocationId, stock) : null;
                     return (
                       <View key={line.lineId} style={[{ paddingVertical: space.md, paddingHorizontal: space.lg, gap: space.xs }, rowDivider(i, c.border)]}>
                         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: space.md }}>
                           <Text variant="heading" style={{ flexShrink: 1 }}>{line.ingredientName ?? "Item"}</Text>
                           <Text style={{ fontFamily: fontFamily.uiStrong }}>{f.ordered}</Text>
                         </View>
+                        {onHand ? <Text variant="meta">{onHand}</Text> : null}
                         {f.price || f.paid ? (
                           <Text variant="meta">
                             {f.price}
