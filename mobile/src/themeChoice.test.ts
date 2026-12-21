@@ -36,6 +36,19 @@ describe("theme choice", () => {
     expect(t.colors()).toBe(palettes.light);
   });
 
+  it.each(["", "{", "\"optionA\"", "OptionA", " optionA "])("keeps the current look for saved value %j, with no write", async (raw) => {
+    const kv = memoryKv({ [THEME_VARIANT_KEY]: raw });
+    const set = vi.spyOn(kv, "set");
+    const del = vi.spyOn(kv, "delete");
+    const t = createThemeChoice(kv);
+    await t.load();
+    expect(t.get()).toBe("current");
+    expect(t.colors()).toBe(palettes.light);
+    expect(set).not.toHaveBeenCalled();
+    expect(del).not.toHaveBeenCalled();
+    expect(await kv.get(THEME_VARIANT_KEY)).toBe(raw);
+  });
+
   it("ignores an unknown saved value and a storage failure", async () => {
     const odd = createThemeChoice(memoryKv({ [THEME_VARIANT_KEY]: "neon" }));
     await odd.load();
