@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Modal, Pressable, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useStock } from "../../../src/stock/StockProvider";
@@ -23,6 +23,8 @@ export default function Items() {
   const [use, setUse] = useState<UseFilter>("default");
   const [category, setCategory] = useState("");
   const [itemType, setItemType] = useState("");
+  const [sheet, setSheet] = useState(false);
+  const activeFilters = (use !== "default" ? 1 : 0) + (category ? 1 : 0) + (itemType ? 1 : 0);
   const types = itemTypeChoices(snap.items);
   const found = findItems(snap.items, query, use, category, itemType);
   // The filters hid every row, yet the whole catalogue has a match: this is not a catalogue miss, so no new-item request.
@@ -36,14 +38,12 @@ export default function Items() {
           <Text variant="title">Look up an item</Text>
           {snap.offline ? <OfflineBanner text="You're offline. This is the catalogue as last downloaded." /> : null}
           <TextField label="Search the catalogue" value={query} onChangeText={setQuery} placeholder="Item name" autoCorrect={false} returnKeyType="search" />
-          <Segmented<UseFilter> options={[{ value: "default", label: "Default" }, { value: "here", label: "Used here" }, { value: "not-here", label: "Not used here" }]} value={use} onChange={setUse} scroll />
-          {snap.items.length > 0 ? <Segmented<string> options={[{ value: "", label: "All categories" }, ...categoryChoices(snap.items)]} value={category} onChange={setCategory} scroll /> : null}
-          {types.length > 0 ? <Segmented<string> options={[{ value: "", label: "All types" }, ...types]} value={itemType} onChange={setItemType} scroll /> : null}
+          <Button kind="ghost" label={activeFilters ? `Filters (${activeFilters})` : "Filters"} onPress={() => setSheet(true)} />
           {found.length === 0 ? (
             <Surface>
               <View style={{ padding: space.lg, gap: space.md }}>
                 <Text variant="muted">{filteredOut ? (query.trim() ? `No ${filterText} items match "${query.trim()}", but the catalogue has a match.` : `No ${filterText} items to show, but the catalogue has items.`) : query.trim() ? `Nothing in the catalogue matches "${query.trim()}".` : snap.items.length === 0 ? "The catalogue has not been downloaded to this phone yet." : use === "not-here" ? "Every item in the catalogue is used here." : "No items are in use at this location yet."}</Text>
-                {filteredOut ? <Button kind="quiet" label="Show all matches (Default)" onPress={() => { setUse("default"); setCategory(""); setItemType(""); }} /> : null}
+                {filteredOut ? <Button kind="quiet" label="Show all matches (Default)" onPress={() => { setUse(query.trim() || snap.items.some((i) => i.activeInd) ? "default" : "not-here"); setCategory(""); setItemType(""); }} /> : null}
               </View>
             </Surface>
           ) : (
@@ -69,6 +69,21 @@ export default function Items() {
           <Button kind="quiet" label="Back" onPress={() => router.back()} />
         </Column>
       </ScrollView>
+      <Modal visible={sheet} transparent animationType="slide" onRequestClose={() => setSheet(false)}>
+        <View style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.4)" }}>
+          <SafeAreaView style={{ backgroundColor: c.bg, maxHeight: "90%" }}>
+            <ScrollView contentContainerStyle={{ padding: space.xl }}>
+              <Column style={{ gap: space.lg }}>
+                <Text variant="title">Filters</Text>
+                <Segmented<UseFilter> options={[{ value: "default", label: "Default" }, { value: "here", label: "Used here" }, { value: "not-here", label: "Not used here" }]} value={use} onChange={setUse} scroll />
+                {snap.items.length > 0 ? <Segmented<string> options={[{ value: "", label: "All categories" }, ...categoryChoices(snap.items)]} value={category} onChange={setCategory} scroll /> : null}
+                {types.length > 0 ? <Segmented<string> options={[{ value: "", label: "All types" }, ...types]} value={itemType} onChange={setItemType} scroll /> : null}
+                <Button label="Done" onPress={() => setSheet(false)} />
+              </Column>
+            </ScrollView>
+          </SafeAreaView>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

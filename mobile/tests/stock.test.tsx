@@ -109,6 +109,8 @@ describe("item lookup", () => {
   const items = [item(), item({ ingredientId: "i4", ingredientName: "Basil", ingredientCategory: "produce", baseUnit: "bunch", currentQty: 2 })];
   const catalogue = [{ ingredientId: "i1", ingredientName: "Gin", baseUnit: "L", ingredientCategory: "spirits" }, { ingredientId: "i3", ingredientName: "Gin syrup", baseUnit: "L", ingredientCategory: "spirits" }];
 
+  const openFilters = () => fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+
   it("lists the items used here, searches the whole catalogue, and asks for what is missing", async () => {
     await makeStoreRoom({ items, catalogue });
     render(<Items />);
@@ -126,6 +128,7 @@ describe("item lookup", () => {
   it("narrows lookup to items used here or not used here, resets, and keeps missing quantities hidden", async () => {
     await makeStoreRoom({ canSeeQty: false, items: [...items, item({ ingredientId: "i5", ingredientName: "Yuzu", activeInd: false })], catalogue });
     render(<Items />);
+    openFilters();
     const names = () => screen.getAllByRole("button", { name: /, on hand / }).map((b) => b.getAttribute("aria-label")?.split(",")[0]);
     fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
     expect(names()).toEqual(["Gin syrup", "Yuzu"]);
@@ -148,6 +151,7 @@ describe("item lookup", () => {
   it("narrows lookup by category offline, keeps the query on reset, and discloses no hidden quantity", async () => {
     await makeStoreRoom({ canSeeQty: false, items, catalogue: [...catalogue, { ingredientId: "i4", ingredientName: "Basil", baseUnit: "bunch", ingredientCategory: "produce" }], readsFail: new ApiError("network") });
     render(<Items />);
+    openFilters();
     const names = () => screen.getAllByRole("button", { name: /, on hand / }).map((b) => b.getAttribute("aria-label")?.split(",")[0]);
     expect(screen.getByText(/You're offline/)).toBeTruthy();
     type("Search the catalogue", "gin");
@@ -171,6 +175,7 @@ describe("item lookup", () => {
     const typed = [{ ingredientId: "k", ingredientName: "Lime mix", baseUnit: "kg", ingredientCategory: "beverages", itemType: "KITCHEN_INGREDIENT" }, { ingredientId: "f", ingredientName: "Lime cups", baseUnit: "each", ingredientCategory: "beverages", itemType: "FOH_CONSUMABLE" }, { ingredientId: "b", ingredientName: "Lime peel", baseUnit: "kg", ingredientCategory: "beverages" }];
     await makeStoreRoom({ canSeeQty: false, catalogue: typed, readsFail: new ApiError("network") });
     render(<Items />);
+    openFilters();
     const names = () => screen.getAllByRole("button", { name: /, on hand / }).map((b) => b.getAttribute("aria-label")?.split(",")[0]);
     type("Search the catalogue", "lime");
     fireEvent.click(screen.getByRole("tab", { name: "Beverages" }));
@@ -195,6 +200,17 @@ describe("item lookup", () => {
     const only = [{ ingredientId: "u", ingredientName: "Lime spare cups", baseUnit: "each", ingredientCategory: "beverages", itemType: "FOH_CONSUMABLE" }, { ingredientId: "n", ingredientName: "QA napkin", baseUnit: "each", ingredientCategory: "other", itemType: "OPERATIONAL_SUPPLY" }];
     await makeStoreRoom({ canSeeQty: false, catalogue: only, readsFail: new ApiError("network") });
     render(<Items />);
+    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+    openFilters();
+    fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Beverages" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Operational Supply" }));
+    expect(screen.getByRole("button", { name: "Filters (3)" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show all matches (Default)" }));
+    expect(screen.getAllByRole("button", { name: /, on hand / })).toHaveLength(2);
+    expect(screen.queryByText(/Every item in the catalogue is used here|No items are in use/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Filters (1)" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Default" }));
     fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
     fireEvent.click(screen.getByRole("tab", { name: "Beverages" }));
     fireEvent.click(screen.getByRole("tab", { name: "Operational Supply" }));
@@ -211,6 +227,7 @@ describe("item lookup", () => {
     const many = Array.from({ length: 13 }, (_, n) => item({ ingredientId: `c${n}`, ingredientName: n === 4 ? "Lime powder" : `Thing ${n}`, ingredientCategory: `cat_${String(n).padStart(2, "0")}` }));
     await makeStoreRoom({ items: many });
     render(<Items />);
+    openFilters();
     const tabs = screen.getAllByRole("tab");
     expect(tabs.map((t) => t.getAttribute("aria-label")).slice(0, 4)).toEqual(["Default", "Used here", "Not used here", "All categories"]);
     expect(tabs).toHaveLength(3 + 14 + 2);
@@ -226,6 +243,7 @@ describe("item lookup", () => {
   it("keeps the new-item request for a true catalogue miss under any filter", async () => {
     await makeStoreRoom({ items, catalogue });
     render(<Items />);
+    openFilters();
     fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
     type("Search the catalogue", "zzzz");
     expect(screen.getByText('Nothing in the catalogue matches "zzzz".')).toBeTruthy();
@@ -235,6 +253,7 @@ describe("item lookup", () => {
   it("filters from the phone's copy with no signal", async () => {
     await makeStoreRoom({ items, catalogue, readsFail: new ApiError("network") });
     render(<Items />);
+    openFilters();
     fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
     expect(screen.getByText(/You're offline/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Gin syrup, Spirits, on hand —, not used here" })).toBeTruthy();
