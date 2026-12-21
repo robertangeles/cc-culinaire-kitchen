@@ -247,6 +247,48 @@ describe("ConsumptionLogger — success flash timer", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("creates no timer when a save succeeds after unmount", async () => {
+    let resolveSave!: (v: object) => void;
+    logConsumption.mockImplementationOnce(() => new Promise((r) => { resolveSave = r; }));
+    const { unmount } = render(<ConsumptionLogger />);
+    fillSync();
+    await act(async () => {
+      submit();
+      await vi.advanceTimersByTimeAsync(60);
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    unmount();
+    await act(async () => {
+      resolveSave({});
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ignores a save that fails after unmount", async () => {
+    let rejectSave!: (e: Error) => void;
+    logConsumption.mockImplementationOnce(() => new Promise((_, rej) => { rejectSave = rej; }));
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { unmount } = render(<ConsumptionLogger />);
+    fillSync();
+    await act(async () => {
+      submit();
+      await vi.advanceTimersByTimeAsync(60);
+    });
+
+    unmount();
+    await act(async () => {
+      rejectSave(new Error("late failure"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
+  });
+
   it("shows the message at 1499 ms and clears it at 1500 ms while mounted", async () => {
     render(<ConsumptionLogger />);
     fillSync();
