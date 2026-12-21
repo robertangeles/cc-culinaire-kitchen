@@ -3,7 +3,7 @@ import { Pressable, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useStock } from "../../../src/stock/StockProvider";
-import { categoryChoices, categoryLabel, findItems, qtyText, type UseFilter } from "../../../src/stock/stockView";
+import { categoryChoices, categoryLabel, findItems, itemTypeChoices, itemTypeLabel, qtyText, type UseFilter } from "../../../src/stock/stockView";
 import { Segmented } from "../../../src/ui/Segmented";
 import { OfflineBanner } from "../../../src/ui/Banner";
 import { Button } from "../../../src/ui/Button";
@@ -22,10 +22,12 @@ export default function Items() {
   const [query, setQuery] = useState("");
   const [use, setUse] = useState<UseFilter>("default");
   const [category, setCategory] = useState("");
-  const found = findItems(snap.items, query, use, category);
+  const [itemType, setItemType] = useState("");
+  const types = itemTypeChoices(snap.items);
+  const found = findItems(snap.items, query, use, category, itemType);
   // The filters hid every row, yet the whole catalogue has a match: this is not a catalogue miss, so no new-item request.
-  const filteredOut = found.length === 0 && (use !== "default" || category !== "") && (query.trim() !== "" || category !== "") && findItems(snap.items, query).length > 0;
-  const filterText = [category && categoryLabel(category), use === "here" ? "used here" : use === "not-here" ? "not used here" : ""].filter(Boolean).join(" ");
+  const filteredOut = found.length === 0 && (use !== "default" || category !== "" || itemType !== "") && (query.trim() !== "" || category !== "" || itemType !== "") && findItems(snap.items, query).length > 0;
+  const filterText = [itemType && itemTypeLabel(itemType), category && categoryLabel(category), use === "here" ? "used here" : use === "not-here" ? "not used here" : ""].filter(Boolean).join(" ");
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
@@ -36,11 +38,12 @@ export default function Items() {
           <TextField label="Search the catalogue" value={query} onChangeText={setQuery} placeholder="Item name" autoCorrect={false} returnKeyType="search" />
           <Segmented<UseFilter> options={[{ value: "default", label: "Default" }, { value: "here", label: "Used here" }, { value: "not-here", label: "Not used here" }]} value={use} onChange={setUse} stacked />
           {snap.items.length > 0 ? <Segmented<string> options={[{ value: "", label: "All categories" }, ...categoryChoices(snap.items)]} value={category} onChange={setCategory} scroll /> : null}
+          {types.length > 0 ? <Segmented<string> options={[{ value: "", label: "All types" }, ...types]} value={itemType} onChange={setItemType} scroll /> : null}
           {found.length === 0 ? (
             <Surface>
               <View style={{ padding: space.lg, gap: space.md }}>
                 <Text variant="muted">{filteredOut ? (query.trim() ? `No ${filterText} items match "${query.trim()}", but the catalogue has a match.` : `No ${filterText} items to show, but the catalogue has items.`) : query.trim() ? `Nothing in the catalogue matches "${query.trim()}".` : snap.items.length === 0 ? "The catalogue has not been downloaded to this phone yet." : use === "not-here" ? "Every item in the catalogue is used here." : "No items are in use at this location yet."}</Text>
-                {filteredOut ? <Button kind="quiet" label="Show all matches (Default)" onPress={() => { setUse("default"); setCategory(""); }} /> : null}
+                {filteredOut ? <Button kind="quiet" label="Show all matches (Default)" onPress={() => { setUse("default"); setCategory(""); setItemType(""); }} /> : null}
               </View>
             </Surface>
           ) : (

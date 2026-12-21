@@ -167,13 +167,37 @@ describe("item lookup", () => {
     expect(screen.getByText(/You're offline/)).toBeTruthy();
   });
 
+  it("narrows lookup by item type offline, keeps the query and category on type reset, and shows no hidden quantity", async () => {
+    const typed = [{ ingredientId: "k", ingredientName: "Lime mix", baseUnit: "kg", ingredientCategory: "beverages", itemType: "KITCHEN_INGREDIENT" }, { ingredientId: "f", ingredientName: "Lime cups", baseUnit: "each", ingredientCategory: "beverages", itemType: "FOH_CONSUMABLE" }, { ingredientId: "b", ingredientName: "Lime peel", baseUnit: "kg", ingredientCategory: "beverages" }];
+    await makeStoreRoom({ canSeeQty: false, catalogue: typed, readsFail: new ApiError("network") });
+    render(<Items />);
+    const names = () => screen.getAllByRole("button", { name: /, on hand / }).map((b) => b.getAttribute("aria-label")?.split(",")[0]);
+    type("Search the catalogue", "lime");
+    fireEvent.click(screen.getByRole("tab", { name: "Beverages" }));
+    expect(names().sort()).toEqual(["Lime cups", "Lime mix", "Lime peel"]);
+    fireEvent.click(screen.getByRole("tab", { name: "FOH Consumable" }));
+    expect(names()).toEqual(["Lime cups"]);
+    fireEvent.click(screen.getByRole("tab", { name: "Kitchen Ingredient" }));
+    expect(names()).toEqual(["Lime mix"]);
+    type("Search the catalogue", "cups");
+    expect(screen.getByText('No Kitchen Ingredient Beverages items match "cups", but the catalogue has a match.')).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Not in the catalogue? Ask for it" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "All types" }));
+    expect((screen.getByLabelText("Search the catalogue") as HTMLInputElement).value).toBe("cups");
+    expect(names()).toEqual(["Lime cups"]);
+    type("Search the catalogue", "lime");
+    expect(names().sort()).toEqual(["Lime cups", "Lime mix", "Lime peel"]);
+    expect(screen.getByRole("button", { name: "Lime mix, Beverages, on hand —, not used here" })).toBeTruthy();
+    expect(screen.queryByText(/\d\s?kg\b/)).toBeNull();
+  });
+
   it("keeps all 13 categories reachable in one swipeable row so the search hit stays near the top", async () => {
     const many = Array.from({ length: 13 }, (_, n) => item({ ingredientId: `c${n}`, ingredientName: n === 4 ? "Lime powder" : `Thing ${n}`, ingredientCategory: `cat_${String(n).padStart(2, "0")}` }));
     await makeStoreRoom({ items: many });
     render(<Items />);
     const tabs = screen.getAllByRole("tab");
     expect(tabs.map((t) => t.getAttribute("aria-label")).slice(0, 4)).toEqual(["Default", "Used here", "Not used here", "All categories"]);
-    expect(tabs).toHaveLength(3 + 14);
+    expect(tabs).toHaveLength(3 + 14 + 2);
     const row = screen.getByRole("tab", { name: "All categories" }).parentElement!;
     // One row (a single tablist holds every category), set apart from the use selector by its own scroller.
     expect(row.contains(screen.getByRole("tab", { name: "Cat 12" }))).toBe(true);
