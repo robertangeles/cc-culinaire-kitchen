@@ -46,6 +46,16 @@ describe("item lookup", () => {
     expect(findItems(items, "sal").map((i) => i.ingredientName)).toEqual(["Salted butter", "Sea salt"]);
   });
 
+  it("applies an explicit use filter before ranking and the 50 limit", () => {
+    expect(findItems(items, "", "here").map((i) => i.ingredientName)).toEqual(["Basil", "Sea salt"]);
+    expect(findItems(items, "", "not-here").map((i) => i.ingredientName)).toEqual(["Salted butter"]);
+    expect(findItems(items, "sal", "here").map((i) => i.ingredientName)).toEqual(["Sea salt"]);
+    expect(findItems(items, "basil", "not-here")).toEqual([]);
+    const many = Array.from({ length: 60 }, (_, n) => item({ ingredientId: `x${n}`, ingredientName: `Salt ${n}`, activeInd: n >= 55 }));
+    expect(findItems(many, "salt", "here")).toHaveLength(5);
+    expect(findItems(many, "salt")).toHaveLength(50);
+  });
+
   it("names the areas an item is kept in, in the venue's order", () => {
     const areas = [{ storageAreaId: "a1", areaName: "Dry Store" }, { storageAreaId: "a2", areaName: "Cool Room" }];
     expect(areasOf("i1", { i1: ["a2", "a1", "gone"] }, areas)).toEqual(["Dry Store", "Cool Room"]);
