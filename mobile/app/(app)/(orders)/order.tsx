@@ -44,12 +44,12 @@ export default function Order() {
   const { confirm: confirmPerson } = useAppLock();
   const router = useRouter();
   const c = useColors();
-  const { order, lines, detail, error, busy, notice, setNotice, load, act } = useOrder(api, poId, known(poId));
+  const { order, lines, detail, reads, error, busy, notice, setNotice, load, act } = useOrder(api, poId, known(poId));
   const [refreshing, setRefreshing] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const [toCredit, setToCredit] = useState<Discrepancy[]>([]);
-  const [stock, setStock] = useState<LocationItems | null>(null);
+  const [stock, setStock] = useState<(LocationItems & { poId: string; reads: number }) | null>(null);
 
   // What the screen was opened to say: what went wrong (a draft saved but not submitted), or what to know (items a reorder left out).
   const bad = asText(params.notice);
@@ -60,13 +60,16 @@ export default function Order() {
 
   const supplierId = detail?.supplierId;
   const orderLocation = detail?.storeLocationId;
-  // One read of this order's own location for stock and par. If it fails the lines show none: nothing else stands in.
+  // One read of this order's own location for stock and par, repeated after every order read. If it fails the lines show none: nothing else stands in.
+  // A result belongs to the order read (`reads`) it followed: it is shown only with that read and only while the order still revalidates.
+  const detailOrder = detail?.poId;
   useEffect(() => {
-    if (!orderLocation) return;
+    if (!detail || !orderLocation || detailOrder !== poId) return;
     let live = true;
-    api.items(orderLocation).then((items) => live && setStock({ locationId: orderLocation, items }), () => {});
+    api.items(orderLocation).then((items) => live && setStock({ poId, locationId: orderLocation, items, reads }), () => {});
     return () => void (live = false);
-  }, [api, orderLocation]);
+  }, [api, poId, orderLocation, detail, detailOrder, reads]);
+  const stockNow = stock && stock.poId === poId && stock.reads === reads && !error ? stock : null;
   const received = detail?.status === "RECEIVED" || detail?.status === "PARTIAL_RECEIVED";
   const loadCredits = useCallback(async () => {
     if (!rights.credit || !received || !supplierId) return setToCredit([]);
@@ -208,7 +211,7 @@ export default function Order() {
                 <Surface>
                   {lines.map((line, i) => {
                     const f = lineFacts(line);
-                    const onHand = detail ? lineStock(line, detail.storeLocationId, stock) : null;
+                    const onHand = detail ? lineStock(line, detail.storeLocationId, stockNow) : null;
                     return (
                       <View key={line.lineId} style={[{ paddingVertical: space.md, paddingHorizontal: space.lg, gap: space.xs }, rowDivider(i, c.border)]}>
                         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: space.md }}>

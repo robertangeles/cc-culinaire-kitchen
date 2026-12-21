@@ -15,6 +15,8 @@ export interface Notice {
  */
 export function useOrder(api: OrdersApi, poId: string, known: OrderSummary | undefined) {
   const [detail, setDetail] = useState<OrderDetail | null>(null);
+  // Counts the order reads that succeeded: what is read alongside the order is read again each time.
+  const [reads, setReads] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -30,6 +32,7 @@ export function useOrder(api: OrdersApi, poId: string, known: OrderSummary | und
       const next = await api.detail(poId);
       if (alive.current) {
         setDetail(next);
+        setReads((n) => n + 1);
         setError(null);
       }
       return next;
@@ -72,5 +75,5 @@ export function useOrder(api: OrdersApi, poId: string, known: OrderSummary | und
     ? { ...detail, submittedAt: detail.submittedAt ?? known?.submittedAt ?? null, supplierOrderingMethod: detail.supplierOrderingMethod ?? known?.supplierOrderingMethod ?? null, lineCount: detail.lines.length }
     : known ?? null;
 
-  return { order, lines: detail?.lines ?? null, detail, error, busy, notice, setNotice, load, act };
+  return { order, lines: detail?.lines ?? null, detail, reads, error, busy, notice, setNotice, load, act };
 }
