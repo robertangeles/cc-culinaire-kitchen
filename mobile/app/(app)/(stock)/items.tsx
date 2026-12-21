@@ -64,11 +64,16 @@ export default function Items() {
                     <Text variant="heading" style={{ flexShrink: 1 }}>{item.ingredientName}</Text>
                     <Text style={{ fontFamily: fontFamily.uiStrong }}>{qtyText(item.currentQty, item.baseUnit)}</Text>
                   </View>
-                  {/* One line at every text size: the first area ellipsises, the count of the others stays. The full list is on the item screen and in the label. */}
-                  <View style={{ flexDirection: "row", gap: space.sm }}>
-                    <Text variant="meta" numberOfLines={kept.length ? 1 : undefined} style={{ flexShrink: 1 }}>{`${categoryLabel(item.ingredientCategory)}${item.activeInd ? "" : " · not used here"}${kept.length ? ` · ${kept[0]}` : ""}`}</Text>
-                    {kept.length > 1 ? <Text variant="meta">{`+${kept.length - 1}`}</Text> : null}
-                  </View>
+                  {/* One line at every text size. Order: first area, count of the others, then category. The category shrinks first (flexShrink 100), then the area ellipsises, the count stays. The full list is on the item screen and in the label. */}
+                  {kept.length ? (
+                    <View style={{ flexDirection: "row", gap: space.sm }}>
+                      <Text variant="meta" numberOfLines={1} style={{ flexShrink: 1 }}>{kept[0]}</Text>
+                      {kept.length > 1 ? <Text variant="meta">{`+${kept.length - 1}`}</Text> : null}
+                      <Text variant="meta" numberOfLines={1} style={{ flexShrink: 100 }}>{`· ${categoryLabel(item.ingredientCategory)}${item.activeInd ? "" : " · not used here"}`}</Text>
+                    </View>
+                  ) : (
+                    <Text variant="meta">{`${categoryLabel(item.ingredientCategory)}${item.activeInd ? "" : " · not used here"}`}</Text>
+                  )}
                 </Pressable>
                 );
               })}
