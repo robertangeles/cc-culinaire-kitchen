@@ -12,6 +12,12 @@ overrides:
   "@types/react-dom": 19.3.0
   # socket.io-parser before 4.2.7 lets one unauthenticated connection hold server memory (advisory 1130713).
   socket.io-parser: "^4.2.7"
+  # Critical advisories: cross-spawn GHSA-ghv9-86vm-4v8m (fixed 7.1.0, also GHSA-w3gc-668g-rf8f fixed 7.1.1),
+  # proxy-addr GHSA-jqcg-44mw-7w3h (fixed 2.0.8), shell-quote GHSA-w7jw-789q-3m8p (fixed 1.8.4, also GHSA-395f-4hp3-45gv fixed 1.9.0 and GHSA-pqg4-j6r4-53mv fixed 1.11.0).
+  # Exact pins. Loosen to carets on the next dependency review.
+  cross-spawn: 7.1.1
+  proxy-addr: 2.0.8
+  shell-quote: 1.11.0
 
 # Allowlist of dependencies permitted to run install/build scripts.
 # pnpm 10 blocks build scripts by default and reads this from here — the old
