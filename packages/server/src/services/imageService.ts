@@ -107,6 +107,12 @@ export async function generateImage(prompt: string, signal?: AbortSignal): Promi
 
   if (!response.ok) {
     logger.error(failureMeta("image_generate", null, { model, stage: "http_status", status: response.status }), "OpenRouter image API error");
+    // Release the unused error body without reading or logging it. A cleanup failure never replaces the primary error.
+    try {
+      await response.body?.cancel();
+    } catch {
+      /* ignored on purpose: the rejection may carry provider text */
+    }
     throw new Error(`Image generation failed (${response.status})`);
   }
 

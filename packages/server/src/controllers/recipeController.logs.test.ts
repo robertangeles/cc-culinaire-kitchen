@@ -85,8 +85,8 @@ describe("recipe controller failure logs", () => {
   async function expectSafeAndGeneric(operation: string, next: ReturnType<typeof vi.fn>) {
     expect(logged().includes(MARK)).toBe(false);
     const rec = records().find((r) => r.operation === operation);
-    expect(rec).toMatchObject({ operation, failure: "unknown" });
-    expect(rec).not.toHaveProperty("err");
+    expect(rec?.operation === operation && rec.failure === "unknown").toBe(true);
+    expect(rec !== undefined && "err" in rec).toBe(false);
     if (next.mock.calls.length) {
       const sent = next.mock.calls[0][0] as { statusCode: number; code: string; message: string };
       expect([sent.statusCode, sent.code]).toEqual([503, "AI_UNAVAILABLE"]);
@@ -136,6 +136,8 @@ describe("recipe controller failure logs", () => {
     const batch = records().filter((r) => r.operation === "regenerate_image_batch");
     expect(batch.map((r) => [r.level, r.recipeId])).toEqual([[40, "r1"], [40, "r2"]]);
     expect(generateImage).toHaveBeenCalledTimes(2);
+    const body = (res.json as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as { failed?: number } | undefined;
+    expect(body?.failed === 2).toBe(true);
   });
 
   it("levels: the three error catches log at error, the context load at warn", async () => {
