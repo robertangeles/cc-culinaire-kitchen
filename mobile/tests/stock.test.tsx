@@ -145,6 +145,28 @@ describe("item lookup", () => {
     expect(names()).toEqual(["Basil", "Gin"]);
   });
 
+  it("narrows lookup by category offline, keeps the query on reset, and discloses no hidden quantity", async () => {
+    await makeStoreRoom({ canSeeQty: false, items, catalogue: [...catalogue, { ingredientId: "i4", ingredientName: "Basil", baseUnit: "bunch", ingredientCategory: "produce" }], readsFail: new ApiError("network") });
+    render(<Items />);
+    const names = () => screen.getAllByRole("button", { name: /, on hand / }).map((b) => b.getAttribute("aria-label")?.split(",")[0]);
+    expect(screen.getByText(/You're offline/)).toBeTruthy();
+    type("Search the catalogue", "gin");
+    fireEvent.click(screen.getByRole("tab", { name: "Spirits" }));
+    expect(names()).toEqual(["Gin", "Gin syrup"]);
+    expect(screen.getByRole("button", { name: "Gin syrup, Spirits, on hand —, not used here" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Produce" }));
+    expect(screen.getByText('No Produce items match "gin", but the catalogue has a match.')).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Not in the catalogue? Ask for it" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all matches (Default)" }));
+    expect((screen.getByLabelText("Search the catalogue") as HTMLInputElement).value).toBe("gin");
+    expect(names()).toEqual(["Gin", "Gin syrup"]);
+    fireEvent.click(screen.getByRole("tab", { name: "Produce" }));
+    fireEvent.click(screen.getByRole("tab", { name: "All categories" }));
+    expect(names()).toEqual(["Gin", "Gin syrup"]);
+    expect(screen.queryByText(/\d\s?(kg|L|bunch)\b/)).toBeNull();
+    expect(screen.getByText(/You're offline/)).toBeTruthy();
+  });
+
   it("keeps the new-item request for a true catalogue miss under any filter", async () => {
     await makeStoreRoom({ items, catalogue });
     render(<Items />);

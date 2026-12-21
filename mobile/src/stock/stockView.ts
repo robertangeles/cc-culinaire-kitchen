@@ -55,9 +55,16 @@ export function valueRows(dashboard: LocationDashboard): { total: string; rows: 
 /** Typed: every item the store holds (active here, then the rest of the catalogue), best match first. Empty: the items active here, A to Z. */
 export type UseFilter = "default" | "here" | "not-here";
 
-/** An explicit use filter narrows the items before they are ranked and cut to 50. "default" keeps the rules above. */
-export function findItems(items: LocationItem[], query: string, use: UseFilter = "default"): LocationItem[] {
-  const pool = use === "default" ? items : items.filter((i) => i.activeInd === (use === "here"));
+/** A missing category is the same choice as "other", as `categoryLabel` already shows both as "Other". */
+export const categoryKey = (i: LocationItem) => i.ingredientCategory || "other";
+
+/** The categories in the list, A to Z by label, one choice each. */
+export const categoryChoices = (items: LocationItem[]) => [...new Set(items.map(categoryKey))].map((value) => ({ value, label: categoryLabel(value) })).sort((a, b) => a.label.localeCompare(b.label));
+
+/** An explicit use filter and a category ("" = all) narrow the items before they are ranked and cut to 50. "default" keeps the rules above. */
+export function findItems(items: LocationItem[], query: string, use: UseFilter = "default", category = ""): LocationItem[] {
+  const inCategory = category ? items.filter((i) => categoryKey(i) === category) : items;
+  const pool = use === "default" ? inCategory : inCategory.filter((i) => i.activeInd === (use === "here"));
   if (!query.trim()) return pool.filter((i) => use !== "default" || i.activeInd).sort((a, b) => a.ingredientName.localeCompare(b.ingredientName));
   return rankIngredients(query, pool.map((i) => ({ ...i, name: i.ingredientName })), 50);
 }
