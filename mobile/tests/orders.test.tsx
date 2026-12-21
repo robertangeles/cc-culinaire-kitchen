@@ -204,6 +204,38 @@ describe("one order", () => {
     expect(screen.queryByText(stockText)).toBeNull();
   });
 
+  it("shows no figure on a rapid return to the first order while its new reads are pending and its items read fails", async () => {
+    const view = render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    const held: Array<(d: ReturnType<typeof detail>) => void> = [];
+    api.detail.mockImplementation(() => new Promise((resolve) => held.push(resolve as (typeof held)[number])));
+    api.items.mockRejectedValue(offline());
+    searchParams.current = { poId: "P2" };
+    view.rerender(<Order />);
+    searchParams.current = { poId: "P1" };
+    view.rerender(<Order />);
+    await waitFor(() => expect(held.length).toBeGreaterThanOrEqual(2));
+    // The answer to the last read of P1 arrives; its items read fails; the earlier P1 figure must not stand in.
+    await act(async () => held[held.length - 1]!(detail()));
+    await waitFor(() => expect(api.items).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(stockText)).toBeNull();
+  });
+
+  it("lets an older order read that answers late change nothing: a denial from the latest read stands", async () => {
+    render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    let older: (d: ReturnType<typeof detail>) => void = () => {};
+    api.detail.mockImplementationOnce(() => new Promise((resolve) => (older = resolve as typeof older)));
+    act(() => returnToScreen());
+    api.detail.mockRejectedValueOnce(new ApiError("forbidden"));
+    act(() => returnToScreen());
+    await waitFor(() => expect(screen.queryByText(stockText)).toBeNull());
+    const calls = api.items.mock.calls.length;
+    await act(async () => older(detail()));
+    expect(api.items).toHaveBeenCalledTimes(calls);
+    expect(screen.queryByText(stockText)).toBeNull();
+  });
+
   it("brings the figures back when a refresh after a failed items read succeeds, and keeps a true zero", async () => {
     api.items.mockRejectedValueOnce(offline());
     render(<Order />, ordersFor(admin));

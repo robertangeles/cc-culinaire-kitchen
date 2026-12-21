@@ -64,7 +64,7 @@ export default function Order() {
   // A result belongs to the order read (`reads`) it followed: it is shown only with that read and only while the order still revalidates.
   const detailOrder = detail?.poId;
   useEffect(() => {
-    if (!detail || !orderLocation || detailOrder !== poId) return;
+    if (!detail || !orderLocation || detailOrder !== poId || reads === null) return;
     let live = true;
     api.items(orderLocation).then((items) => live && setStock({ poId, locationId: orderLocation, items, reads }), () => {});
     return () => void (live = false);
