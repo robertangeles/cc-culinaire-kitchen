@@ -13,6 +13,7 @@ overrides:
   cross-spawn: 7.1.1
   proxy-addr: 2.0.8
   shell-quote: 1.11.0
+  '@expo/plist>@xmldom/xmldom': 0.8.15
 
 importers:
 
@@ -7959,7 +7960,7 @@ snapshots:
 
   '@expo/plist@0.10.2':
     dependencies:
-      '@xmldom/xmldom': 0.8.11
+      '@xmldom/xmldom': 0.8.15
       xmlbuilder: 15.1.1
 
   '@expo/prebuild-config@58.0.20(typescript@6.0.3)':
