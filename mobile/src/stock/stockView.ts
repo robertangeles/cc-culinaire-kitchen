@@ -53,9 +53,13 @@ export function valueRows(dashboard: LocationDashboard): { total: string; rows: 
 }
 
 /** Typed: every item the store holds (active here, then the rest of the catalogue), best match first. Empty: the items active here, A to Z. */
-export function findItems(items: LocationItem[], query: string): LocationItem[] {
-  if (!query.trim()) return items.filter((i) => i.activeInd).sort((a, b) => a.ingredientName.localeCompare(b.ingredientName));
-  return rankIngredients(query, items.map((i) => ({ ...i, name: i.ingredientName })), 50);
+export type UseFilter = "default" | "here" | "not-here";
+
+/** An explicit use filter narrows the items before they are ranked and cut to 50. "default" keeps the rules above. */
+export function findItems(items: LocationItem[], query: string, use: UseFilter = "default"): LocationItem[] {
+  const pool = use === "default" ? items : items.filter((i) => i.activeInd === (use === "here"));
+  if (!query.trim()) return pool.filter((i) => use !== "default" || i.activeInd).sort((a, b) => a.ingredientName.localeCompare(b.ingredientName));
+  return rankIngredients(query, pool.map((i) => ({ ...i, name: i.ingredientName })), 50);
 }
 
 /** The areas an item is kept in at this location, in the venue's own order; an area no longer in use is left out. */
