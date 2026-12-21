@@ -29,6 +29,8 @@ export default function Items() {
   const found = findItems(snap.items, query, use, category, itemType);
   // The filters hid every row, yet the whole catalogue has a match: this is not a catalogue miss, so no new-item request.
   const filteredOut = found.length === 0 && (use !== "default" || category !== "" || itemType !== "") && (query.trim() !== "" || category !== "" || itemType !== "") && (findItems(snap.items, query, "here").length > 0 || findItems(snap.items, query, "not-here").length > 0);
+  // Offer a new-item request only when the catalogue has no match for the query under any filter.
+  const catalogueHasMatch = findItems(snap.items, query, "here").length > 0 || findItems(snap.items, query, "not-here").length > 0;
   const filterText = [itemType && itemTypeLabel(itemType), category && categoryLabel(category), use === "here" ? "used here" : use === "not-here" ? "not used here" : ""].filter(Boolean).join(" ");
 
   return (
@@ -65,7 +67,7 @@ export default function Items() {
               ))}
             </Surface>
           )}
-          {filteredOut ? null : <Button kind="quiet" label="Not in the catalogue? Ask for it" onPress={() => router.push({ pathname: "/request-new", params: { name: query.trim() } })} />}
+          {catalogueHasMatch ? null : <Button kind="quiet" label="Not in the catalogue? Ask for it" onPress={() => router.push({ pathname: "/request-new", params: { name: query.trim() } })} />}
           <Button kind="quiet" label="Back" onPress={() => router.back()} />
         </Column>
       </ScrollView>

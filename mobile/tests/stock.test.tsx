@@ -209,6 +209,8 @@ describe("item lookup", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show all matches (Default)" }));
     expect(screen.getAllByRole("button", { name: /, on hand / })).toHaveLength(2);
     expect(screen.queryByText(/Every item in the catalogue is used here|No items are in use/)).toBeNull();
+    // Recovered rows must not bring the new-item request back: the catalogue has these items.
+    expect(screen.queryByRole("button", { name: "Not in the catalogue? Ask for it" })).toBeNull();
     expect(screen.getByRole("button", { name: "Filters (1)" })).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Default" }));
     fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
