@@ -32,7 +32,7 @@ let handlers: Map<string, ((p: unknown) => void)[]>;
 let sent: [string, unknown][];
 let socket: LiveSocket;
 const arrive = (event: string, payload?: unknown) => act(async () => handlers.get(event)?.forEach((h) => h(payload)));
-const settle = (ms = 0) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+const settle = (ms = 0) => act(async () => { await (vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(ms) : new Promise((r) => setTimeout(r, ms))); });
 const connect = async () => {
   socket.connected = true;
   await arrive("connect");
@@ -91,6 +91,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -157,6 +158,7 @@ describe("a kitchen's channel", () => {
   });
 
   it("posts, shows it as sending, then as sent", async () => {
+    vi.useFakeTimers();
     await room();
     write("  Fish is in  ");
     press("Send");
@@ -167,20 +169,13 @@ describe("a kitchen's channel", () => {
     // The server stores the message before it broadcasts, so any read after the echo returns it.
     const stored = msg(3, { messageId, userId: 7, userName: "Ana", messageBody: "Fish is in" });
     rows = [...rows, stored];
-    // Count the reads that start after the echo and the ones whose rows have been handed back.
-    const readsBeforeEcho = api.messages.mock.calls.length;
-    let answeredAfterEcho = 0;
-    api.messages.mockImplementation(async () => {
-      const answer = rows;
-      if (api.messages.mock.calls.length > readsBeforeEcho) answeredAfterEcho += 1;
-      return answer;
-    });
     await arrive("bench:message:new", stored);
     expect(screen.queryByText("Sending…")).toBeNull();
     expect(screen.getByText("Fish is in")).toBeTruthy();
-    // The scheduled second read (2,500 ms) must keep it once, not sending. Wait for its answer, then let it be applied.
-    await waitFor(() => expect(answeredAfterEcho).toBeGreaterThan(0), { timeout: 2_800 });
-    await settle();
+    // Fake timers hold the second read (2,500 ms) back until now, so it runs after the echo. The room is entered twice (open, connect), so it is scheduled twice.
+    const readsBeforeSecondRead = api.messages.mock.calls.length;
+    await settle(2_500);
+    expect(api.messages.mock.calls.length).toBeGreaterThan(readsBeforeSecondRead);
     expect(screen.getAllByText("Fish is in")).toHaveLength(1);
     expect(screen.queryByText("Sending…")).toBeNull();
   });
