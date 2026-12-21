@@ -22,6 +22,8 @@ export default function Items() {
   const [query, setQuery] = useState("");
   const [use, setUse] = useState<UseFilter>("default");
   const found = findItems(snap.items, query, use);
+  // The filter hid every row, yet the whole catalogue has a match: this is not a catalogue miss, so no new-item request.
+  const filteredOut = found.length === 0 && use !== "default" && query.trim() !== "" && findItems(snap.items, query).length > 0;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
@@ -30,11 +32,12 @@ export default function Items() {
           <Text variant="title">Look up an item</Text>
           {snap.offline ? <OfflineBanner text="You're offline. This is the catalogue as last downloaded." /> : null}
           <TextField label="Search the catalogue" value={query} onChangeText={setQuery} placeholder="Item name" autoCorrect={false} returnKeyType="search" />
-          <Segmented<UseFilter> options={[{ value: "default", label: "Default" }, { value: "here", label: "Used here" }, { value: "not-here", label: "Not used here" }]} value={use} onChange={setUse} />
+          <Segmented<UseFilter> options={[{ value: "default", label: "Default" }, { value: "here", label: "Used here" }, { value: "not-here", label: "Not used here" }]} value={use} onChange={setUse} stacked />
           {found.length === 0 ? (
             <Surface>
-              <View style={{ padding: space.lg }}>
-                <Text variant="muted">{query.trim() ? `Nothing in the catalogue matches "${query.trim()}".` : snap.items.length === 0 ? "The catalogue has not been downloaded to this phone yet." : use === "not-here" ? "Every item in the catalogue is used here." : "No items are in use at this location yet."}</Text>
+              <View style={{ padding: space.lg, gap: space.md }}>
+                <Text variant="muted">{filteredOut ? `No ${use === "here" ? "used here" : "not used here"} items match "${query.trim()}", but the catalogue has a match.` : query.trim() ? `Nothing in the catalogue matches "${query.trim()}".` : snap.items.length === 0 ? "The catalogue has not been downloaded to this phone yet." : use === "not-here" ? "Every item in the catalogue is used here." : "No items are in use at this location yet."}</Text>
+                {filteredOut ? <Button kind="quiet" label="Show all matches (Default)" onPress={() => setUse("default")} /> : null}
               </View>
             </Surface>
           ) : (
@@ -56,7 +59,7 @@ export default function Items() {
               ))}
             </Surface>
           )}
-          <Button kind="quiet" label="Not in the catalogue? Ask for it" onPress={() => router.push({ pathname: "/request-new", params: { name: query.trim() } })} />
+          {filteredOut ? null : <Button kind="quiet" label="Not in the catalogue? Ask for it" onPress={() => router.push({ pathname: "/request-new", params: { name: query.trim() } })} />}
           <Button kind="quiet" label="Back" onPress={() => router.back()} />
         </Column>
       </ScrollView>

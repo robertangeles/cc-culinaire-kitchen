@@ -131,12 +131,27 @@ describe("item lookup", () => {
     expect(names()).toEqual(["Gin syrup", "Yuzu"]);
     expect(screen.getByRole("button", { name: /^Yuzu, .*, on hand —, not used here$/ })).toBeTruthy();
     type("Search the catalogue", "basil");
-    expect(screen.getByText('Nothing in the catalogue matches "basil".')).toBeTruthy();
+    expect(screen.getByText('No not used here items match "basil", but the catalogue has a match.')).toBeTruthy();
+    expect(screen.queryByText(/Nothing in the catalogue matches/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not in the catalogue? Ask for it" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all matches (Default)" }));
+    expect(names()).toEqual(["Basil"]);
+    expect((screen.getByLabelText("Search the catalogue") as HTMLInputElement).value).toBe("basil");
+    fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
     fireEvent.click(screen.getByRole("tab", { name: "Used here" }));
     expect(names()).toEqual(["Basil"]);
     fireEvent.click(screen.getByRole("tab", { name: "Default" }));
     type("Search the catalogue", "");
     expect(names()).toEqual(["Basil", "Gin"]);
+  });
+
+  it("keeps the new-item request for a true catalogue miss under any filter", async () => {
+    await makeStoreRoom({ items, catalogue });
+    render(<Items />);
+    fireEvent.click(screen.getByRole("tab", { name: "Not used here" }));
+    type("Search the catalogue", "zzzz");
+    expect(screen.getByText('Nothing in the catalogue matches "zzzz".')).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not in the catalogue? Ask for it" })).toBeTruthy();
   });
 
   it("filters from the phone's copy with no signal", async () => {
