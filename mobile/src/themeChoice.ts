@@ -5,7 +5,7 @@ import { optionAPalettes } from "./themeOptionA";
 /** Which token set the phone draws with. "current" is today's look and the default. */
 export type ThemeVariant = "current" | "optionA";
 
-/** Device-local setting. It holds no personal data and never leaves the phone. */
+/** Device-local setting. It holds no personal data. The app does not sync it. OS backup and restore are outside the app's control. */
 export const THEME_VARIANT_KEY = "device.themeVariant";
 
 const VARIANTS: Record<ThemeVariant, Record<"light" | "dark", Palette>> = { current: palettes, optionA: optionAPalettes };

@@ -8,6 +8,10 @@ import type { Palette } from "./theme";
  * The existing key names stay so every screen keeps working. The new keys are only read by re-skinned screens.
  */
 export interface OptionAPalette extends Palette {
+  /** Primary button fill. Same value as `buttonFrom`. */
+  action: string;
+  /** Pressed primary button fill. Same value as `buttonTo`. */
+  actionPressed: string;
   /** Row separators. Decorative. */
   divider: string;
   /** Input, chip and unselected control boundary (3:1). */
@@ -27,6 +31,8 @@ export const optionAPalettes: Record<"light" | "dark", OptionAPalette> = {
     text: "#14181C",
     textMuted: "#5A5F66",
     accentText: "#8A4F22",
+    action: "#8A4F22",
+    actionPressed: "#6F3F1A",
     buttonFrom: "#8A4F22",
     buttonTo: "#6F3F1A",
     buttonText: "#FFFFFF",
@@ -46,6 +52,8 @@ export const optionAPalettes: Record<"light" | "dark", OptionAPalette> = {
     text: "#EDE6D7",
     textMuted: "#9A9DA3",
     accentText: "#D89868",
+    action: "#D89868",
+    actionPressed: "#BE7F4F",
     buttonFrom: "#D89868",
     buttonTo: "#BE7F4F",
     buttonText: "#101418",

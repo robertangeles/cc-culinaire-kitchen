@@ -40,8 +40,20 @@ describe.each(Object.entries(optionAPalettes))("Option A %s theme contrast", (_n
   });
   it("keeps text on a danger fill and control boundaries readable", () => {
     expect(contrast(p.onDanger, p.danger)).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(p.borderStrong, p.surface)).toBeGreaterThanOrEqual(3);
-    expect(contrast(p.borderStrong, p.bg)).toBeGreaterThanOrEqual(3);
+    for (const bg of [p.bg, p.surface, p.field]) expect(contrast(p.borderStrong, bg)).toBeGreaterThanOrEqual(3);
+  });
+  it("meets 7:1 for primary text and 4.5:1 for the rest on bg, surface and field", () => {
+    for (const bg of [p.bg, p.surface, p.field]) {
+      expect(contrast(p.text, bg)).toBeGreaterThanOrEqual(7);
+      for (const fg of [p.textMuted, p.accentText, p.success, p.danger]) expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+  it("keeps the stock value bar visible on its divider track", () => {
+    expect(contrast(p.accentText, p.divider)).toBeGreaterThanOrEqual(3);
+  });
+  it("exposes action and actionPressed matching the button keys", () => {
+    expect(p.action).toBe(p.buttonFrom);
+    expect(p.actionPressed).toBe(p.buttonTo);
   });
 });
 
