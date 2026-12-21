@@ -189,9 +189,10 @@ describe("recipe controller failure logs", () => {
     sink.lines.length = 0;
     const out = { headersSent: false, status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() };
     errorHandler(next.mock.calls[0][0] as Error, req, out as unknown as Response, vi.fn());
-    expect(out.status).toHaveBeenCalledWith(503);
-    expect(out.json).toHaveBeenCalledWith({ error: "The AI service could not complete that. Please try again.", code: "AI_UNAVAILABLE" });
-    expect(records()).toHaveLength(1);
+    // Projections keep captured values out of assertion diagnostics.
+    expect(out.status.mock.calls.map((c) => c[0] === 503)).toEqual([true]);
+    expect(out.json.mock.calls.map((c) => JSON.stringify(c[0]) === JSON.stringify({ error: "The AI service could not complete that. Please try again.", code: "AI_UNAVAILABLE" }))).toEqual([true]);
+    expect(records().length).toBe(1);
     expect(logged().includes(MARK)).toBe(false);
   });
 });
