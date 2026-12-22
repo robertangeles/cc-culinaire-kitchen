@@ -233,6 +233,19 @@ describe.each(lists)("%s, while the sign-in is ending", (_name, pages, pick) => 
   });
 });
 
+// The client's order on a refused refresh: the tokens clear, then the list hears "unauthorized".
+it.each([false, true])("a refused refresh removes every list's saved copy (someone signed in first: %s)", async (again) => {
+  const s = await signedIn();
+  const late = held();
+  request.mockReturnValue(late.promise);
+  const runs = lists.map(([, , pick]) => pick(s.ctx()).refresh());
+  await act(async () => s.tokenStore.clear());
+  if (again) await s.tokenStore.save({ accessToken: "a", refreshToken: "r" });
+  await act(async () => (late.no(new ApiError("unauthorized")), Promise.all(runs)));
+  expect(new Set(kv.delete.mock.calls.map(([k]) => k)).size).toBe(again ? 0 : lists.length);
+  s.cleanupHeld.ok();
+});
+
 // The real screens, with rows on them while the saved-user cleanup is held.
 const replyFor = (path: string) =>
   path.includes("discrepanc") ? [discrepancy()] : path.includes("supplier") ? [{ supplierId: "s1", supplierName: "Fresh Farms" }] : [order()];

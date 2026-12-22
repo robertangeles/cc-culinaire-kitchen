@@ -4,6 +4,7 @@
  */
 
 import { ApiError } from "../api/client";
+import { signedOut } from "../auth/signInLease";
 import type { KvStore } from "../storage/kv";
 
 export interface ListSnapshot<T> {
@@ -74,7 +75,11 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
       set({ phase: "ready", items, savedAt: null, error: null, hasMore: items.length >= pageSize });
       await kv.set(key, JSON.stringify({ at: now(), items }));
     } catch (err) {
-      if (stale(mine)) return;
+      if (stale(mine)) {
+        // A refused refresh ends the sign-in before its list hears of it. The copy still goes, unless someone has signed in since.
+        if (err instanceof ApiError && err.code === "unauthorized" && signedOut()) await kv.delete(key).catch(() => undefined);
+        return;
+      }
       if (!unreachable(err)) {
         // A refusal (a permission taken away) must not leave the old rows on screen or on the phone.
         await kv.delete(key).catch(() => undefined);

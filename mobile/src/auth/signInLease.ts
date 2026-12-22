@@ -23,6 +23,9 @@ export function signInStarted(): void {
   open = true;
 }
 
+/** True from a sign-in's end until the next one starts. */
+export const signedOut = () => !open;
+
 /** A check, taken now, that is true only while this same sign-in lasts. Taken after it ended, it is never true. */
 export function signInLease(): () => boolean {
   const taken = ends;
