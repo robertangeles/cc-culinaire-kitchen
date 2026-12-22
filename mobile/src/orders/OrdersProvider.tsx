@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import type { AuthUser } from "../api/auth";
 import { client } from "../runtime/appContext";
 import { sqliteKv } from "../storage/kv";
@@ -16,6 +16,11 @@ export function OrdersProvider({ user, locationId, children }: { user: AuthUser;
   const ctx = useMemo(() => createOrders({ api: createOrdersApi(client), kv: sqliteKv, user, locationId, now: () => new Date().toISOString() }), [account, locationId]);
   useEffect(() => {
     void ctx.draft.restore();
+  }, [ctx]);
+  // Layout effects run before any screen's effect, so a list is live again before a screen reads it.
+  useLayoutEffect(() => {
+    ctx.suppliers.revive();
+    return () => ctx.suppliers.retire();
   }, [ctx]);
   return <OrdersContext.Provider value={ctx}>{children}</OrdersContext.Provider>;
 }
