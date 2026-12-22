@@ -8,6 +8,7 @@
 
 import { eq, and, or, gte, lte, isNull, inArray, asc, desc } from "drizzle-orm";
 import { db } from "../db/index.js";
+import { databaseFields } from "../db/databaseError.js";
 import {
   staffAvailability,
   storeLocation,
@@ -160,7 +161,8 @@ export async function updateAvailability(
       .returning();
     return updated;
   } catch (err) {
-    if ((err as { code?: string }).code === "23505") {
+    const { code, constraint_name } = databaseFields(err);
+    if (code === "23505" && constraint_name === "uq_staff_availability_window") {
       throw new RosterError("You already have this availability window.", 409, "CONFLICT");
     }
     throw err;
