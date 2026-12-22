@@ -26,8 +26,8 @@ export function createNotificationsApi(client: ApiClient, tokenStore: TokenStore
       await client.request("POST", "/api/notifications/register-device", { body: { deviceToken, platform, refreshToken: tokens?.refreshToken }, isCurrent });
     },
 
-    async unregisterDevice(deviceToken: string, timeoutMs?: number): Promise<void> {
-      await client.request("POST", "/api/notifications/unregister-device", { body: { deviceToken }, timeoutMs });
+    async unregisterDevice(deviceToken: string, timeoutMs?: number, departing?: () => boolean): Promise<void> {
+      await client.request("POST", "/api/notifications/unregister-device", { body: { deviceToken }, timeoutMs, departing });
     },
 
     preferences(): Promise<PushPreferences> {

@@ -86,7 +86,7 @@ describe("push on this phone", () => {
     await t.push.enable();
     t.api.unregisterDevice.mockRejectedValueOnce(new ApiError("timeout"));
     await t.push.beforeSignOut();
-    expect(t.api.unregisterDevice).toHaveBeenCalledWith("ExponentPushToken[abc]", 3000);
+    expect(t.api.unregisterDevice).toHaveBeenCalledWith("ExponentPushToken[abc]", 3000, undefined);
     expect(t.kvMap.has("push.token.7")).toBe(false);
   });
 

@@ -119,12 +119,13 @@ export function createPush({ native, api, kv, getUserId }: PushDeps) {
     },
 
     /** Before the tokens are cleared at sign-out: the next person on this phone must not get this one's pushes. Best effort and short. */
-    async beforeSignOut(): Promise<void> {
+    async beforeSignOut(departing?: () => boolean): Promise<void> {
       const userId = getUserId();
       if (userId === null) return;
       const token = await kv.get(tokenKey(userId)).catch(() => null);
       if (!token) return;
-      await api.unregisterDevice(token, UNREGISTER_TIMEOUT_MS).catch(() => undefined);
+      await api.unregisterDevice(token, UNREGISTER_TIMEOUT_MS, departing).catch(() => undefined);
+      if (departing?.() === false) return;
       await kv.delete(tokenKey(userId)).catch(() => undefined);
       set("checking");
     },

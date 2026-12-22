@@ -3,6 +3,8 @@ import { createApiClient, ApiError, trackSignIns, type TokenStore, type Tokens }
 import { createAccountApi } from "./account";
 import { createAuthApi } from "./auth";
 import { createNotificationsApi } from "../notifications/notificationsApi";
+import { createPush } from "../notifications/push";
+import { createSession } from "../auth/session";
 
 function memoryTokens(initial: Tokens | null): TokenStore & { current: Tokens | null } {
   const store = {
@@ -54,8 +56,65 @@ describe("work belongs to the sign-in that started it", () => {
     const call = t.client.request("POST", "/api/x", { body: {} });
     await change(t.signIns, to);
     held.open();
-    await expect(call).rejects.toMatchObject({ code: to ? "aborted" : "unauthorized" });
+    await expect(call).rejects.toMatchObject({ code: "aborted" });
     expect(t.fetchFn).not.toHaveBeenCalled();
+    if (!to) await expect(t.client.request("GET", "/api/x")).rejects.toMatchObject({ code: "unauthorized" }); // already signed out
+  });
+
+  function leaving(responses: Parameters<typeof setup>[0], keyRead: Promise<unknown> = Promise.resolve()) {
+    const t = setup(responses);
+    const kv = { get: async () => (await keyRead, "device-token"), set: async () => {}, delete: vi.fn(async () => {}) };
+    const push = createPush({ native: {} as never, api: createNotificationsApi(t.client, t.signIns), kv, getUserId: () => 7 });
+    const saved = vi.fn(async () => {});
+    const session = createSession({ api: createAuthApi(t.client, t.signIns), hasTokens: async () => true, snapshots: { load: async () => null, save: saved }, beforeSignOut: push.beforeSignOut });
+    return { ...t, session, kv, saved, paths: () => t.seen.map((r) => r.url.split("/").pop()) };
+  }
+  const ok = () => json(200, {});
+  it("Session.signOut stops ordinary work at once, while its push cleanup still refreshes and sends", async () => {
+    const first = gate<Response>();
+    const t = leaving([() => first.promise, rotated(), ok(), ok()]);
+    const lease = t.signIns.lease();
+    const out = t.session.signOut();
+    expect(lease()).toBe(false);
+    await expect(t.client.request("POST", "/api/x", { body: {} })).rejects.toMatchObject({ code: "aborted" });
+    first.open(json(401, {}));
+    await out;
+    expect(t.paths()).toEqual(["unregister-device", "refresh", "unregister-device", "logout"]);
+    expect(await t.seen[3].json()).toEqual({ refreshToken: "R2" });
+    expect([t.store.current, t.session.getSnapshot().state.phase]).toEqual([null, "signedOut"]);
+    expect(t.saved).toHaveBeenLastCalledWith(null);
+  });
+
+  it("signing out twice clears once signed out, and a count reading the emptied store is aborted so the outbox retries it", async () => {
+    const cleanup = gate<Response>();
+    const read = gate();
+    const t = leaving([() => cleanup.promise, ok(), ok()]);
+    const out = Promise.all([t.session.signOut(), t.session.signOut()]);
+    const load = t.store.load;
+    t.store.load = async () => ((t.store.load = load), await read.promise, load()); // only the count's read is held
+    const count = t.client.request("POST", "/api/count", { body: {} }).catch((e) => e.code);
+    cleanup.open(ok());
+    await out;
+    read.open();
+    expect(await count).toBe("aborted");
+    expect([t.store.current, t.session.getSnapshot().state.phase]).toEqual([null, "signedOut"]);
+  });
+
+  it.each([["key read", []], ["unregister", ["unregister-device"]], ["logout", ["unregister-device", "logout"]]] as const)(
+    "a sign-in arriving during the old sign-out's %s keeps its tokens and state", async (at, expected) => {
+    const held = gate();
+    const slow = async () => (await held.promise, ok());
+    const t = leaving(at === "logout" ? [ok(), slow] : [slow], at === "key read" ? held.promise : undefined);
+    const out = t.session.signOut();
+    await new Promise((r) => setTimeout(r));
+    expect(t.paths()).toEqual(expected);
+    await t.signIns.save(B);
+    held.open();
+    await out;
+    expect(t.paths()).toEqual(expected);
+    expect([t.store.current, t.session.getSnapshot().state.phase]).toEqual([B, "restoring"]); // never published "signedOut"
+    expect(t.saved).not.toHaveBeenCalled();
+    if (at !== "logout") expect(t.kv.delete).not.toHaveBeenCalled();
   });
 
   it.each([["success", rotated], ["refusal", () => json(401, {})]] as const)("sign-out still waiting on the server: a late refresh %s is dropped", async (_, answer) => {

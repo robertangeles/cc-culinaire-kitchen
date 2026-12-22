@@ -48,7 +48,7 @@ export interface SessionDeps {
   /** Opens Apple's sign-in sheet and returns what the server verifies, or null when the person closes it. Absent off iOS. */
   appleCredential?: () => Promise<AppleCredential | null>;
   /** Runs while still signed in, just before signing out (this phone's push token is unregistered). Must not throw. */
-  beforeSignOut?: () => Promise<void>;
+  beforeSignOut?: (departing: () => boolean) => Promise<void>;
 }
 
 const GENERIC = "Something went wrong. Try again.";
@@ -279,11 +279,13 @@ export function createSession({ api, hasTokens, snapshots, googleIdToken, appleC
     },
 
     signOut() {
+      const departing = api.endSignIn(); // before anything waits: ordinary work stops here
       return run(async () => {
-        await beforeSignOut?.();
-        await api.signOut();
+        await beforeSignOut?.(departing);
+        await api.signOut(departing);
+        if (!departing()) return; // someone signed in meanwhile: the screen and saved user are theirs
         await snapshots.save(null);
-        set({ state: { phase: "signedOut" } });
+        if (departing()) set({ state: { phase: "signedOut" } });
       });
     },
 

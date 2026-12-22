@@ -46,7 +46,7 @@ session = createSession({
   googleIdToken: googleEnabled ? googleIdToken : undefined,
   wipeLocalData,
   appleCredential: appleEnabled ? appleCredential : undefined,
-  beforeSignOut: () => push.beforeSignOut(),
+  beforeSignOut: (departing) => push.beforeSignOut(departing),
 });
 
 export { session, googleEnabled, appleEnabled, appleCredential };
