@@ -352,7 +352,6 @@ export async function handleEmailPOToSupplier(
       return;
     }
 
-    logger.info({ poId, to: result.to }, "Purchase order emailed to supplier");
     res.json({ emailed: true, emailedAt: result.emailedAt, to: result.to });
   } catch (err) {
     next(err);

@@ -45,6 +45,7 @@ import { reorderQty, suggestedOrderQty } from "./poMath.js";
 import { AppError } from "../utils/appError.js";
 import { escapeHtml } from "../utils/escapeHtml.js";
 import { SUPPLIER_EMAIL_WINDOW_MS } from "@culinaire/shared";
+import { failureMeta } from "../utils/safeFailureLog.js";
 import pino from "pino";
 
 const logger = pino({ name: "purchaseOrderService" });
@@ -753,11 +754,10 @@ export async function emailPOToSupplier(poId: string, orgId: number) {
   // Genuine send failure (Resend returned an error) → surface it, without the provider's words.
   if (!result.sent) {
     await release();
-    logger.error({ poId, error: result.error }, "Supplier email failed");
+    logger.error(failureMeta("send_purchase_order_email", result.error), "Supplier email failed");
     throw new AppError(502, "EMAIL_FAILED", "The email to the supplier could not be sent. Try again, or download the PDF and send it yourself.");
   }
 
-  logger.info({ poId, to: po.contactEmail }, "PO emailed to supplier");
   return { emailed: true as const, emailedAt: now, to: po.contactEmail };
 }
 
