@@ -233,16 +233,26 @@ describe.each(lists)("%s, while the sign-in is ending", (_name, pages, pick) => 
   });
 });
 
-// The client's order on a refused refresh: the tokens clear, then the list hears "unauthorized".
-it.each([false, true])("a refused refresh removes every list's saved copy (someone signed in first: %s)", async (again) => {
+// The client's order on a refused refresh: the tokens clear, then the list hears "unauthorized". A new sign-in can land between.
+it.each(["no new sign-in", "a new sign-in", "a new sign-in has saved its lists"])("a refused refresh heard after %s removes only copies the ended sign-in left", async (after) => {
   const s = await signedIn();
   const late = held();
   request.mockReturnValue(late.promise);
   const runs = lists.map(([, , pick]) => pick(s.ctx()).refresh());
   await act(async () => s.tokenStore.clear());
-  if (again) await s.tokenStore.save({ accessToken: "a", refreshToken: "r" });
+  stored.set("orders.1.suppliers", "old copy").set("orders.1.L2.approvals", "another location");
+  if (after !== "no new sign-in") await s.tokenStore.save({ accessToken: "a", refreshToken: "r" });
+  const saves = after === "a new sign-in has saved its lists";
+  if (saves) {
+    request.mockResolvedValue(reply);
+    const fresh = mount().ctx();
+    for (const [, , pick] of lists) await act(async () => pick(fresh).refresh());
+  }
+  const copies = [...stored];
   await act(async () => (late.no(new ApiError("unauthorized")), Promise.all(runs)));
-  expect(new Set(kv.delete.mock.calls.map(([k]) => k)).size).toBe(again ? 0 : lists.length);
+  const deleted = kv.delete.mock.calls.map(([k]) => k);
+  expect([deleted.length, new Set(deleted).size]).toEqual(saves ? [0, 0] : [lists.length, lists.length]);
+  expect([...stored]).toEqual(saves ? copies : [["orders.1.L2.approvals", "another location"]]);
   s.cleanupHeld.ok();
 });
 
@@ -269,12 +279,4 @@ it.each([
   expect(screen.queryAllByText(row)).toEqual([]);
   expect(s.ctx().known("P1")).toBeUndefined();
   s.cleanupHeld.ok();
-});
-
-it("the next sign-in keeps and reads its lists again", async () => {
-  await createSecureTokenStore().clear();
-  const s = await signedIn();
-  await act(async () => s.ctx().suppliers.refresh());
-  expect(kv.set).toHaveBeenCalledWith("orders.1.suppliers", expect.any(String));
-  expect(s.ctx().suppliers.lease()()).toBe(true);
 });

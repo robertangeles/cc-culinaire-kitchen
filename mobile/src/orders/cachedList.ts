@@ -4,7 +4,7 @@
  */
 
 import { ApiError } from "../api/client";
-import { signedOut } from "../auth/signInLease";
+import { signInsEnded } from "../auth/signInLease";
 import type { KvStore } from "../storage/kv";
 
 export interface ListSnapshot<T> {
@@ -32,6 +32,9 @@ export interface CachedListDeps<T> {
 }
 
 const unreachable = (err: unknown) => err instanceof ApiError && (err.code === "network" || err.code === "timeout" || err.code === "server");
+
+// The sign-in that last wrote each saved copy, so a late refusal from an earlier one leaves a newer copy alone.
+const writtenBy = new Map<string, number>();
 
 export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, message, now, signedIn = () => true }: CachedListDeps<T>) {
   let snapshot: ListSnapshot<T> = { phase: "loading", items: [], savedAt: null, error: null, hasMore: false, loadingMore: false };
@@ -67,17 +70,19 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
   async function refresh(): Promise<void> {
     if (gone()) return;
     const mine = ++generation;
+    const era = signInsEnded();
     set({ loadingMore: false });
     try {
       const items = await fetch(0);
       if (stale(mine)) return;
       offset = items.length;
       set({ phase: "ready", items, savedAt: null, error: null, hasMore: items.length >= pageSize });
+      writtenBy.set(key, era);
       await kv.set(key, JSON.stringify({ at: now(), items }));
     } catch (err) {
       if (stale(mine)) {
-        // A refused refresh ends the sign-in before its list hears of it. The copy still goes, unless someone has signed in since.
-        if (err instanceof ApiError && err.code === "unauthorized" && signedOut()) await kv.delete(key).catch(() => undefined);
+        // A refused refresh ends the sign-in before its list hears of it. The copy still goes, unless a later sign-in has written it since.
+        if (err instanceof ApiError && err.code === "unauthorized" && !signedIn() && (writtenBy.get(key) ?? 0) <= era) await kv.delete(key).catch(() => undefined);
         return;
       }
       if (!unreachable(err)) {
