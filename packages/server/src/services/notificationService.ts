@@ -109,12 +109,12 @@ export async function sendEmailNotification(
 
   if (!result.sent) {
     logger.error(
-      failureMeta("email_notification", result.error, { notificationId: row.notificationId }),
+      failureMeta("send_email_notification", result.error),
       "Email notification failed",
     );
   } else {
     logger.info(
-      { notificationId: row.notificationId, type: params.type },
+      { operation: "send_email_notification", type: params.type },
       "Email notification sent",
     );
   }

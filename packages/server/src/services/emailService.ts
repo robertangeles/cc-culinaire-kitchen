@@ -108,7 +108,7 @@ export async function sendDirectEmail(
   });
 
   if (error) {
-    logger.error(failureMeta("send_direct", error), "Failed to send direct email");
+    logger.error(failureMeta("send_direct_email", error), "Failed to send direct email");
     return { sent: false, error: error.message };
   }
 
@@ -159,7 +159,7 @@ export async function sendPasswordResetEmail(
   });
 
   if (error) {
-    logger.error(failureMeta("send_password_reset", error), "Failed to send password reset email");
+    logger.error(failureMeta("send_password_reset_email", error), "Failed to send password reset email");
     return { sent: false, error: error.message };
   }
 
@@ -424,11 +424,11 @@ export async function sendRecipeEmail(
   });
 
   if (error) {
-    logger.error(failureMeta("send_recipe", error), "Failed to send recipe email");
+    logger.error(failureMeta("send_recipe_email", error), "Failed to send recipe email");
     return { sent: false, error: error.message };
   }
 
-  logger.info({ recipeId }, "Recipe email sent");
+  logger.info({ operation: "send_recipe_email" }, "Recipe email sent");
   return { sent: true };
 }
 
@@ -478,10 +478,10 @@ export async function sendPurchaseOrderEmail(
   });
 
   if (error) {
-    logger.error(failureMeta("send_purchase_order", error, { poNumber: po.poNumber }), "Failed to send purchase order email");
+    logger.error(failureMeta("send_purchase_order_email", error), "Failed to send purchase order email");
     return { sent: false, error: error.message };
   }
 
-  logger.info({ poNumber: po.poNumber }, "Purchase order email sent");
+  logger.info({ operation: "send_purchase_order_email" }, "Purchase order email sent");
   return { sent: true };
 }
