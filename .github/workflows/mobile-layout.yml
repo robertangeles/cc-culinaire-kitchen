@@ -1,0 +1,34 @@
+name: Mobile layout
+
+# Report-only: not a required check. Renders the stock lookup at large text sizes (mobile/scripts/check-layout.mjs).
+on:
+  pull_request:
+    branches: [main]
+    paths: ["mobile/**", ".github/workflows/mobile-layout.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-layout-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  layout:
+    name: Phone layout (large text)
+    # Not ubuntu-latest: Playwright 1.59 cannot install chromium on 26.04 (see ci.yml).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.31.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @culinaire/shared build
+      - run: pnpm --filter @culinaire/mobile exec playwright install --with-deps chromium
+      - run: pnpm --filter @culinaire/mobile run check:layout
