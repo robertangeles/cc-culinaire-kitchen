@@ -31,6 +31,11 @@ export interface TokenStore {
 /** A token store that knows which sign-in its tokens belong to: every save or clear from outside a refresh starts a new one. */
 export interface SignInStore extends TokenStore {
   signIn(): number;
+  /** True only while the sign-in current right now lasts: take it before reading a token, pass it as `isCurrent`. */
+  lease(): () => boolean;
+  /** Sign-out has begun: ordinary work stops now. The answer is for that sign-in's own cleanup calls, true until new tokens are saved. */
+  end(): () => boolean;
+  ending(): boolean; // from `end()` until the tokens are cleared or replaced
   /** Writes a refresh's answer (null: refused, so clear) only for the sign-in that asked. False once that sign-in is gone. */
   rotate(signIn: number, tokens: Tokens | null): Promise<boolean>;
 }
@@ -39,17 +44,36 @@ export interface SignInStore extends TokenStore {
 export function trackSignIns(store: TokenStore | SignInStore): SignInStore {
   if ("signIn" in store) return store;
   let signIn = 0;
+  let ended = false;
+  let ending = false, saves = 0;
   let writes: Promise<unknown> = Promise.resolve();
   const inOrder = <T>(write: () => Promise<T>): Promise<T> => {
     const done = writes.then(write);
     writes = done.catch(() => undefined);
     return done;
   };
+  const move = (over: boolean) => {
+    signIn++;
+    ended = over;
+    ending = false;
+  };
   return {
     signIn: () => signIn,
+    lease() {
+      const taken = signIn;
+      const live = !ended;
+      return () => live && taken === signIn;
+    },
+    end() {
+      move(true);
+      ending = true;
+      const taken = saves;
+      return () => taken === saves;
+    },
+    ending: () => ending,
     load: () => writes.then(() => store.load()),
-    save: (tokens) => (signIn++, inOrder(() => store.save(tokens))),
-    clear: () => (signIn++, inOrder(() => store.clear())),
+    save: (tokens) => (saves++, move(false), inOrder(() => store.save(tokens))),
+    clear: () => (move(true), inOrder(() => store.clear())),
     rotate: (asked, tokens) =>
       inOrder(async () => {
         if (asked !== signIn) return false;
@@ -149,6 +173,8 @@ export interface RequestOptions<T = unknown> {
   signal?: AbortSignal;
   /** False once the sign-in that made this call is gone: nothing more is sent for it, whoever is signed in by then ("aborted"). */
   isCurrent?: () => boolean;
+  /** A sign-out's own cleanup call: the handle from `end()`, which stands in for the retired sign-in. */
+  departing?: () => boolean;
   /** Checks the reply at the boundary (the shared zod schemas); a reply that fails it is "bad_response". */
   schema?: { parse(data: unknown): T };
 }
@@ -265,15 +291,20 @@ export function createApiClient(opts: ApiClientOptions) {
   async function execute<T>(mode: Mode, method: string, path: string, options: RequestOptions): Promise<{ value: T; release: () => void }> {
     if (options.auth === false) return send<T>(mode, method, path, options, null);
 
-    const signIn = tokenStore.signIn(); // taken before the first read
+    // Taken before the first read: nothing below is sent once this sign-in is over, the same account signing in again included.
+    const signIn = tokenStore.signIn();
+    const live = options.departing ?? tokenStore.lease();
+    const began = live() || tokenStore.ending();
+    const isCurrent = () => live() && options.isCurrent?.() !== false;
+    const owned = { ...options, isCurrent };
     const stopIfOver = () => {
-      if (tokenStore.signIn() !== signIn) throw new ApiError("aborted");
+      if (!isCurrent()) throw new ApiError("aborted");
     };
 
     const tokens = await tokenStore.load();
-    if (!tokens) throw new ApiError("unauthorized");
+    if (!tokens) throw new ApiError(began && !isCurrent() ? "aborted" : "unauthorized"); // aborted: the outbox retries the count
     try {
-      return await send<T>(mode, method, path, options, tokens.accessToken);
+      return await send<T>(mode, method, path, owned, tokens.accessToken);
     } catch (err) {
       if (!(err instanceof ApiError) || err.code !== "unauthorized") throw err;
     }
@@ -282,12 +313,10 @@ export function createApiClient(opts: ApiClientOptions) {
     const current = await tokenStore.load();
     stopIfOver();
     if (!current) throw new ApiError("unauthorized");
-    // A retired call must not refresh the tokens of whoever is signed in now.
-    if (options.isCurrent?.() === false) throw new ApiError("aborted");
     // A late refresh answer, success or refusal, belongs to nobody once the sign-in is over.
     const fresh = current.accessToken !== tokens.accessToken ? current : await refresh(signIn, current.refreshToken).finally(stopIfOver);
     stopIfOver(); // again after the last await, right before the retry
-    return send<T>(mode, method, path, options, fresh.accessToken);
+    return send<T>(mode, method, path, owned, fresh.accessToken);
   }
 
   /** JSON in, JSON out. A FormData body uploads as multipart. */

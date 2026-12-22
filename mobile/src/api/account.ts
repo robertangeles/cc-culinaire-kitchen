@@ -9,7 +9,7 @@ import {
   type PersonalisationOptions,
   type ProfileDetails,
 } from "@culinaire/shared/schemas/account";
-import { ApiError, type ApiClient, type TokenStore } from "./client";
+import { ApiError, type ApiClient, type SignInStore, type TokenStore } from "./client";
 import { photoForm, type Photo } from "./photo";
 
 export interface AccountFacts {
@@ -43,7 +43,10 @@ export interface MfaProof {
 /** Calls behind the account screens. */
 export function createAccountApi(client: ApiClient, tokenStore: TokenStore) {
   /** The refresh token goes with proof-of-identity calls: the server reads when this sign-in began from it (the web sends the cookie). */
-  const withRefresh = async <T extends object>(body: T) => ({ ...body, refreshToken: (await tokenStore.load())?.refreshToken });
+  const withRefresh = async <T extends object>(body: T) => {
+    const isCurrent = (tokenStore as Partial<SignInStore>).lease?.();
+    return { body: { ...body, refreshToken: (await tokenStore.load())?.refreshToken }, isCurrent };
+  };
 
   return {
     async details(): Promise<ProfileDetails & { userEmail: string; userPhotoPath: string | null }> {
@@ -62,12 +65,12 @@ export function createAccountApi(client: ApiClient, tokenStore: TokenStore) {
 
     /** Ends every other sign-in; this one stays (its refresh token goes in the body). */
     async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-      await client.request("POST", "/api/users/change-password", { body: await withRefresh({ currentPassword, newPassword }) });
+      await client.request("POST", "/api/users/change-password", await withRefresh({ currentPassword, newPassword }));
     },
 
     /** Starts set-up: a new secret, not yet switched on. */
     async mfaSetup(proof: MfaProof): Promise<{ secret: string; qrCodeDataUrl: string }> {
-      return client.request("POST", "/api/auth/mfa/setup", { body: await withRefresh(proof), schema: MfaSetupReplySchema });
+      return client.request("POST", "/api/auth/mfa/setup", { ...(await withRefresh(proof)), schema: MfaSetupReplySchema });
     },
 
     /** Switches it on with the first code the authenticator shows. */
@@ -76,7 +79,7 @@ export function createAccountApi(client: ApiClient, tokenStore: TokenStore) {
     },
 
     async mfaDisable(proof: MfaProof): Promise<void> {
-      await client.request("POST", "/api/auth/mfa/disable", { body: await withRefresh(proof) });
+      await client.request("POST", "/api/auth/mfa/disable", await withRefresh(proof));
     },
 
     kitchenProfile(): Promise<KitchenProfile> {
@@ -102,10 +105,9 @@ export function createAccountApi(client: ApiClient, tokenStore: TokenStore) {
      * sign-in began from it (the web sends the cookie), and an account with no password must have signed in within 10 minutes.
      */
     async deleteAccount(proof: DeleteProof): Promise<void> {
-      const tokens = await tokenStore.load();
       const { apple, ...rest } = proof;
-      const body = { ...rest, ...(apple && { appleIdentityToken: apple.identityToken, appleNonce: apple.nonce }), refreshToken: tokens?.refreshToken };
-      await client.request("POST", "/api/users/delete-account", { body });
+      const body = { ...rest, ...(apple && { appleIdentityToken: apple.identityToken, appleNonce: apple.nonce }) };
+      await client.request("POST", "/api/users/delete-account", await withRefresh(body));
     },
   };
 }

@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
-import { createApiClient, ApiError, type TokenStore, type Tokens } from "./client";
+import { createApiClient, ApiError, trackSignIns, type TokenStore, type Tokens } from "./client";
+import { createAccountApi } from "./account";
+import { createAuthApi } from "./auth";
+import { createNotificationsApi } from "../notifications/notificationsApi";
+import { createPush } from "../notifications/push";
+import { createSession } from "../auth/session";
 
 function memoryTokens(initial: Tokens | null): TokenStore & { current: Tokens | null } {
   const store = {
@@ -26,10 +31,219 @@ function setup(responses: Array<Response | Error | ((req: Request) => Response |
     return typeof next === "function" ? next(req) : next;
   });
   const store = memoryTokens(tokens);
+  const signIns = trackSignIns(store);
   const onSessionExpired = vi.fn();
-  const client = createApiClient({ baseUrl: "https://api.test", tokenStore: store, appVersion: "0.1.0", fetchFn, onSessionExpired, timeoutMs: 50 });
-  return { client, store, seen, fetchFn, onSessionExpired };
+  const client = createApiClient({ baseUrl: "https://api.test", tokenStore: signIns, appVersion: "0.1.0", fetchFn, onSessionExpired, timeoutMs: 50 });
+  return { client, store, signIns, seen, fetchFn, onSessionExpired };
 }
+
+describe("work belongs to the sign-in that started it", () => {
+  const gate = <T = void>(open?: (v: T) => void) => ({ promise: new Promise<T>((r) => (open = r)), open: (v: T) => open!(v) });
+  const B = { accessToken: "B1", refreshToken: "R1" }; // the same account again: same refresh token, new sign-in
+  const rotated = () => json(200, { tokens: { accessToken: "A2", refreshToken: "R2" } });
+  const switches = [["signed out", null], ["signed in again", B]] as const;
+
+  it.each(switches)("sends nothing when %s during the token load", async (_, to) => {
+    const t = setup([]);
+    const load = t.store.load;
+    const held = gate();
+    t.store.load = async () => (await held.promise, load());
+    const call = t.client.request("POST", "/api/x", { body: {} });
+    await (to ? t.signIns.save(to) : t.signIns.clear());
+    held.open();
+    await expect(call).rejects.toMatchObject({ code: "aborted" });
+    expect(t.fetchFn).not.toHaveBeenCalled();
+    if (!to) await expect(t.client.request("GET", "/api/x")).rejects.toMatchObject({ code: "unauthorized" }); // already signed out
+  });
+
+  function leaving(responses: Parameters<typeof setup>[0], keyRead: Promise<unknown> = Promise.resolve()) {
+    const t = setup(responses);
+    const kv = { get: async () => (await keyRead, "device-token"), set: async () => {}, delete: vi.fn(async () => {}) };
+    const push = createPush({ native: {} as never, api: createNotificationsApi(t.client, t.signIns), kv, getUserId: () => 7, lease: t.signIns.lease });
+    const saved = vi.fn(async () => {});
+    const session = createSession({ api: createAuthApi(t.client, t.signIns), hasTokens: async () => true, snapshots: { load: async () => null, save: saved }, beforeSignOut: push.beforeSignOut });
+    return { ...t, session, push, kv, saved, paths: () => t.seen.map((r) => r.url.split("/").pop()) };
+  }
+  const ok = () => json(200, {});
+  it("Session.signOut stops ordinary work at once, while its push cleanup still refreshes and sends", async () => {
+    const first = gate<Response>();
+    const t = leaving([() => first.promise, rotated(), ok(), ok()]);
+    const lease = t.signIns.lease();
+    const out = t.session.signOut();
+    expect(lease()).toBe(false);
+    await expect(t.client.request("POST", "/api/x", { body: {} })).rejects.toMatchObject({ code: "aborted" });
+    first.open(json(401, {}));
+    await out;
+    expect(t.paths()).toEqual(["unregister-device", "refresh", "unregister-device", "logout"]);
+    expect(await t.seen[3].json()).toEqual({ refreshToken: "R2" });
+    expect([t.store.current, t.session.getSnapshot().state.phase, t.push.getStatus()]).toEqual([null, "signedOut", "checking"]);
+    expect(t.saved).toHaveBeenLastCalledWith(null);
+  });
+
+  it("signing out twice clears once signed out, and a count reading the emptied store is aborted so the outbox retries it", async () => {
+    const cleanup = gate<Response>();
+    const read = gate();
+    const t = leaving([() => cleanup.promise, ok(), ok()]);
+    const out = Promise.all([t.session.signOut(), t.session.signOut()]);
+    const load = t.store.load;
+    t.store.load = async () => ((t.store.load = load), await read.promise, load()); // only the count's read is held
+    const count = t.client.request("POST", "/api/count", { body: {} }).catch((e) => e.code);
+    cleanup.open(ok());
+    await out;
+    read.open();
+    expect(await count).toBe("aborted");
+    expect([t.store.current, t.session.getSnapshot().state.phase]).toEqual([null, "signedOut"]);
+  });
+
+  it.each([["key read", []], ["unregister", ["unregister-device"]], ["key delete", ["unregister-device"]], ["logout", ["unregister-device", "logout"]]] as const)(
+    "a sign-in arriving during the old sign-out's %s keeps its tokens and state", async (at, expected) => {
+    const held = gate();
+    const slow = async () => (await held.promise, ok());
+    const t = leaving(at === "logout" ? [ok(), slow] : at === "key delete" ? [ok()] : [slow], at === "key read" ? held.promise : undefined);
+    if (at === "key delete") t.kv.delete.mockImplementation(() => held.promise);
+    const published = vi.fn();
+    t.push.subscribe(published);
+    const out = t.session.signOut();
+    await new Promise((r) => setTimeout(r));
+    expect(t.paths()).toEqual(expected);
+    await t.signIns.save(B);
+    published.mockClear();
+    held.open();
+    await out;
+    expect([t.paths(), published.mock.calls.length]).toEqual([expected, 0]);
+    expect([t.store.current, t.session.getSnapshot().state.phase]).toEqual([B, "restoring"]); // never published "signedOut"
+    expect(t.saved).not.toHaveBeenCalled();
+    if (at === "key read" || at === "unregister") expect(t.kv.delete).not.toHaveBeenCalled();
+  });
+
+  const granted = async () => ({ status: "granted" as const, canAskAgain: true });
+  const phone = { platform: "android" as const, permission: granted, requestPermission: granted, token: async () => "new-device", openSettings: vi.fn() };
+  const wanted = { get: async () => "1", set: async () => {}, delete: async () => {} };
+  it.each([["on", "sync"], ["off", "disable"]] as const)("a sign-in replaced as push publishes %s (%s) sends nothing", async (status, flow) => {
+    const t = setup([ok()]);
+    const push = createPush({ native: phone, api: createNotificationsApi(t.client, t.signIns), kv: wanted, getUserId: () => 7, lease: t.signIns.lease });
+    push.subscribe(() => push.getStatus() === status && void t.signIns.save(B));
+    await push[flow]();
+    expect([push.getStatus(), t.seen]).toEqual([status, []]);
+  });
+  it.each([
+    ["enable", "permission"], ["enable", "token"], ["enable", "set"], ["sync", "token"], ["disable", "get"], ["disable", "unregister-device"],
+  ] as const)("push %s held at %s writes and sends nothing once another or the same account signs in", async (flow, at) => {
+    for (const next of [8, 7]) {
+      const held = gate();
+      let reached = false, user = 7;
+      const stop = async (point: string) => void (point === at && !reached && ((reached = true), await held.promise));
+      const reply = async (r: Request) => (await stop(r.url.split("/").pop()!), ok());
+      const t = setup([reply, ok(), ok()]);
+      const values = new Map([["push.wanted.7", "1"], ["push.token.7", "old-device"]]);
+      const point = (k: string, at: string) => stop(k.startsWith("push.token") ? at : "");
+      const kv = { get: async (k: string) => (await point(k, "get"), values.get(k) ?? null), set: async (k: string, v: string) => (values.set(k, v), await point(k, "set")), delete: async (k: string) => void values.delete(k) };
+      const native = { platform: "android" as const, permission: async () => (await stop("permission"), granted()), requestPermission: granted, token: async () => (await stop("token"), "old-device"), openSettings: vi.fn() };
+      const push = createPush({ native, api: createNotificationsApi(t.client, t.signIns), kv, getUserId: () => user, lease: t.signIns.lease });
+      const old = push[flow]();
+      await vi.waitFor(() => expect(reached).toBe(true));
+      t.signIns.end();
+      await t.signIns.save(B);
+      user = next;
+      values.set(`push.token.${next}`, "new-device");
+      const before = [t.seen.length, [...values], push.getStatus()];
+      held.open();
+      await old;
+      expect([t.seen.length, [...values], push.getStatus()]).toEqual(before);
+    }
+  });
+
+  it("a retired push flow still waiting does not stop the new sign-in registering", async () => {
+    const held = gate<string>();
+    const t = setup([ok()]);
+    const token = vi.fn(async () => "new-device").mockImplementationOnce(() => held.promise);
+    const push = createPush({ native: { ...phone, token }, api: createNotificationsApi(t.client, t.signIns), kv: wanted, getUserId: () => 7, lease: t.signIns.lease });
+    const old = push.sync();
+    await vi.waitFor(() => expect(token).toHaveBeenCalled());
+    await t.signIns.save(B);
+    await push.sync();
+    held.open("old-device");
+    await old;
+    expect([t.seen.map((r) => r.headers.get("authorization")), await t.seen[0].json()]).toEqual([["Bearer B1"], { deviceToken: "new-device", platform: "android", refreshToken: "R1" }]);
+  });
+
+  it("signing out twice while the push cleanup refreshes uses the old refresh token once", async () => {
+    const reply = gate<Response>();
+    const t = leaving([json(401, {}), () => reply.promise, json(401, {}), ok(), ok(), ok(), ok()]);
+    const first = t.session.signOut();
+    await vi.waitFor(() => expect(t.paths()).toContain("refresh"));
+    const second = t.session.signOut();
+    await new Promise((r) => setTimeout(r));
+    reply.open(rotated());
+    await Promise.all([first, second]);
+    expect(t.paths().filter((p) => p === "refresh")).toHaveLength(1);
+    expect(t.store.current).toBeNull();
+  });
+
+  it("a second Sign out is the same sign-out: nothing more is sent and the sign-in screen is not left busy", async () => {
+    const held = gate<Response>();
+    const t = leaving([ok(), () => held.promise, ok(), () => new Promise<Response>(() => {})]); // a second logout would never answer
+    const first = t.session.signOut();
+    void t.session.signOut();
+    await vi.waitFor(() => expect(t.paths()).toContain("logout"));
+    held.open(ok());
+    await first;
+    expect(t.paths()).toEqual(["unregister-device", "logout"]);
+    expect([t.session.getSnapshot().busy, t.session.getSnapshot().state.phase]).toEqual([false, "signedOut"]);
+  });
+
+  it("an old sign-out ending leaves the newer sign-in busy", async () => {
+    const cleanup = gate();
+    const login = gate<never>();
+    const api = { endSignIn: () => () => false, signOut: async () => {}, signIn: () => login.promise };
+    const session = createSession({ api: api as never, hasTokens: async () => true, snapshots: { load: async () => null, save: async () => {} }, beforeSignOut: () => cleanup.promise });
+    const out = session.signOut();
+    void session.signIn("a@offline.invalid", "x");
+    cleanup.open();
+    await out;
+    expect(session.getSnapshot().busy).toBe(true);
+  });
+
+  it.each([["success", rotated], ["refusal", () => json(401, {})]] as const)("sign-out still waiting on the server: a late refresh %s is dropped", async (_, answer) => {
+    const reply = gate<Response>();
+    const logout = gate<Response>();
+    const t = setup([json(401, {}), json(401, {}), () => reply.promise, () => logout.promise]);
+    const save = vi.spyOn(t.store, "save");
+    const clear = vi.spyOn(t.store, "clear");
+    const calls = Promise.allSettled([t.client.request("GET", "/api/a"), t.client.request("GET", "/api/b")]);
+    await vi.waitFor(() => expect(t.seen).toHaveLength(3));
+    const signedOut = createAuthApi(t.client, t.signIns).signOut();
+    await vi.waitFor(() => expect(t.seen).toHaveLength(4));
+    reply.open(answer());
+    expect((await calls).map((c) => c.status === "rejected" && c.reason.code)).toEqual(["aborted", "aborted"]);
+    expect([save.mock.calls.length, clear.mock.calls.length]).toEqual([0, 0]);
+    expect(t.store.current).toEqual({ accessToken: "A1", refreshToken: "R1" });
+    logout.open(json(200, {}));
+    await signedOut;
+    expect([t.store.current, t.fetchFn.mock.calls.length, t.onSessionExpired.mock.calls.length]).toEqual([null, 4, 0]);
+  });
+
+  type Built = ReturnType<typeof setup>;
+  const bodyReaders: [string, (t: Built) => Promise<unknown>][] = [
+    ["registerDevice", (t) => createNotificationsApi(t.client, t.signIns).registerDevice("device-token", "android")],
+    ["linkApple", (t) => createAuthApi(t.client, t.signIns).linkApple({ identityToken: "I", nonce: "N" }, {})],
+    ["changePassword", (t) => createAccountApi(t.client, t.signIns).changePassword("old", "new")],
+    ["deleteAccount", (t) => createAccountApi(t.client, t.signIns).deleteAccount({})],
+  ];
+
+  it.each(bodyReaders)("%s does not send a refresh token read before the sign-in was replaced", async (_, run) => {
+    const t = setup([]);
+    const load = t.store.load;
+    const held = gate();
+    t.store.load = () => load().then(async (tokens) => (await held.promise, tokens));
+    const call = run(t);
+    await new Promise((r) => setTimeout(r));
+    await t.signIns.save(B);
+    held.open();
+    await expect(call).rejects.toMatchObject({ code: "aborted" });
+    expect(t.fetchFn).not.toHaveBeenCalled();
+  });
+});
 
 describe("api client request basics", () => {
   it("sends the bearer token, app version and JSON body, and returns parsed JSON", async () => {
