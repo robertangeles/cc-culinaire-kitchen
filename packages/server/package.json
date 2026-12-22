@@ -23,7 +23,7 @@
     "@ai-sdk/openai": "^1",
     "@culinaire/shared": "workspace:*",
     "@react-pdf/renderer": "^4.4.0",
-    "ai": "^4",
+    "ai": "^5",
     "bcrypt": "^6.0.0",
     "cheerio": "^1.2.0",
     "cloudinary": "^2.9.0",

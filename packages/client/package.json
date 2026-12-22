@@ -19,7 +19,7 @@
   "dependencies": {
     "@ai-sdk/react": "^1",
     "@culinaire/shared": "workspace:*",
-    "ai": "^4",
+    "ai": "^5",
     "framer-motion": "^12.38.0",
     "lucide-react": "^0.469",
     "react": "^19",
