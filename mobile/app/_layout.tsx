@@ -11,6 +11,7 @@ import { session, useSession } from "../src/runtime/appContext";
 import { appLock } from "../src/runtime/appLock";
 import { startLockedCache } from "../src/runtime/lockedCache";
 import { startOutbox } from "../src/runtime/appOutbox";
+import { themeChoice } from "../src/runtime/themeChoice";
 import { startNotifications } from "../src/runtime/notifications";
 import { clearOrderPdfs } from "../src/orders/orderPdf";
 import { clearPickedPhotos } from "../src/photos/photoFiles";
@@ -39,6 +40,7 @@ export default function RootLayout() {
   const { state } = useSession();
 
   useEffect(() => {
+    void themeChoice.load();
     startOutbox();
     startNotifications();
     startLockedCache();
