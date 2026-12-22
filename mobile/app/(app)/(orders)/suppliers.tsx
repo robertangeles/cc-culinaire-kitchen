@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react";
-import { Linking, RefreshControl, ScrollView, View } from "react-native";
+import { Fragment, useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
+import { Linking, RefreshControl, ScrollView, View, type TextInput } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { session, useSession } from "../../../src/runtime/appContext";
@@ -27,13 +27,28 @@ const FIELDS = [
   { key: "contactEmail", label: "Email (optional)", maxLength: 255, keyboardType: "email-address", autoCapitalize: "none", autoCorrect: false },
 ] as const;
 
+const TAKEN = "A supplier with this name already exists.";
+
 /** Online only: nothing typed here is kept on the phone or queued. */
 function AddSupplier({ onSaved }: { /** The list is about to change: clear the search so the supplier is not filtered out. */ onSaved: () => void }) {
   const { api, suppliers } = useOrders();
   const [form, setForm] = useState<Record<string, string> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  if (!form) return <Button label="Add supplier" onPress={() => { setForm({}); setError(null); }} />;
+  const name = useRef<ComponentRef<typeof TextInput>>(null);
+  const cancelled = useRef(false);
+  // The name is what to correct: focusing it brings it, and the message under it, into view.
+  useEffect(() => {
+    if (!busy && error === TAKEN) name.current?.focus();
+  }, [busy, error]);
+  const giveBackFocus = (button: ComponentRef<typeof View> | null) => {
+    if (button && cancelled.current) {
+      cancelled.current = false;
+      button.focus();
+    }
+  };
+  if (!form) return <Button ref={giveBackFocus} label="Add supplier" onPress={() => { setForm({}); setError(null); }} />;
+  const message = error ? <Text variant="error" accessibilityLiveRegion="polite">{error}</Text> : null;
 
   const save = async () => {
     setBusy(true);
@@ -42,7 +57,8 @@ function AddSupplier({ onSaved }: { /** The list is about to change: clear the s
     // While signing out the screen is still up: read nothing more for the person leaving.
     const reload = () => void (session.getSnapshot().busy || suppliers.refresh());
     try {
-      await api.createSupplier(filled as unknown as NewSupplier);
+      // The list is retired when this sign-in or location goes, and the write goes with it.
+      await api.createSupplier(filled as unknown as NewSupplier, suppliers.lease());
       setForm(null);
       onSaved();
       reload();
@@ -54,8 +70,9 @@ function AddSupplier({ onSaved }: { /** The list is about to change: clear the s
       }
       const lost = code === "network" || code === "timeout" || code === "server";
       setError(
-        code === "conflict" ? "A supplier with this name already exists."
+        code === "conflict" ? TAKEN
         : code === "bad_request" ? "That wasn't accepted. Check the email address."
+        : code === "network" ? "Saving needs a connection. The supplier may or may not be saved. Check the connection, then tap Save supplier again."
         : lost ? "We couldn't confirm the save. The supplier may or may not be saved. Tap Save supplier to try again."
         : (err as Error).message,
       );
@@ -67,11 +84,14 @@ function AddSupplier({ onSaved }: { /** The list is about to change: clear the s
   return (
     <View style={{ gap: space.md }}>
       {FIELDS.map(({ key, ...field }) => (
-        <TextField key={key} {...field} value={form[key] ?? ""} onChangeText={(v) => setForm((f) => ({ ...f, [key]: v }))} editable={!busy} />
+        <Fragment key={key}>
+          <TextField {...field} {...(key === "supplierName" ? { ref: name, autoFocus: true } : null)} value={form[key] ?? ""} onChangeText={(v) => setForm((f) => ({ ...f, [key]: v }))} editable={!busy} />
+          {key === "supplierName" && error === TAKEN ? message : null}
+        </Fragment>
       ))}
-      {error ? <Text variant="error" accessibilityLiveRegion="polite">{error}</Text> : null}
+      {error !== TAKEN ? message : null}
       <Button label={busy ? "Saving…" : "Save supplier"} disabled={busy || !form.supplierName?.trim()} onPress={() => void save()} />
-      <Button kind="quiet" label="Cancel" disabled={busy} onPress={() => setForm(null)} />
+      <Button kind="quiet" label="Cancel" disabled={busy} onPress={() => { cancelled.current = true; setForm(null); }} />
     </View>
   );
 }

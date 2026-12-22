@@ -116,6 +116,8 @@ export interface RequestOptions<T = unknown> {
   timeoutMs?: number;
   /** Aborts the call: the ApiError has code "aborted". */
   signal?: AbortSignal;
+  /** False once the sign-in that made this call is gone: nothing more is sent for it, whoever is signed in by then ("aborted"). */
+  isCurrent?: () => boolean;
   /** Checks the reply at the boundary (the shared zod schemas); a reply that fails it is "bad_response". */
   schema?: { parse(data: unknown): T };
 }
@@ -136,7 +138,7 @@ export function createApiClient(opts: ApiClientOptions) {
     if (body !== undefined && !isForm) headers["Content-Type"] = "application/json";
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
 
-    if (signal?.aborted) throw new ApiError("aborted");
+    if (signal?.aborted || options.isCurrent?.() === false) throw new ApiError("aborted");
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -238,6 +240,8 @@ export function createApiClient(opts: ApiClientOptions) {
     // Another request may have refreshed while this one was in flight: use its token instead of refreshing again.
     const current = await tokenStore.load();
     if (!current) throw new ApiError("unauthorized");
+    // A retired call must not refresh the tokens of whoever is signed in now.
+    if (options.isCurrent?.() === false) throw new ApiError("aborted");
     const fresh = current.accessToken !== tokens.accessToken ? current : await refresh(current.refreshToken);
     return send<T>(mode, method, path, options, fresh.accessToken);
   }

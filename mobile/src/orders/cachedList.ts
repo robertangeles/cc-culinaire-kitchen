@@ -37,6 +37,7 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
   let generation = 0;
   // The account or location this list was made for has gone: it asks nothing more, and a reply still on its way changes nothing.
   let retired = false;
+  let retirements = 0;
   /** Where the next page starts. shortcut: a row this version cannot read is not counted, so a page holding one reads as the last; count raw rows if a new server ever sends such rows. */
   let offset = 0;
 
@@ -90,7 +91,13 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
     refresh,
     retire() {
       retired = true;
+      retirements++;
       generation++;
+    },
+    /** A check, taken now, that stays true until this list is next retired. A later revive does not turn it back. */
+    lease() {
+      const taken = retirements;
+      return () => !retired && taken === retirements;
     },
     revive() {
       retired = false;

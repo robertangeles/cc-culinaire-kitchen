@@ -96,8 +96,9 @@ export function createOrdersApi(client: ApiClient) {
     suppliers(): Promise<SupplierOption[]> {
       return client.request("GET", `${INV}/suppliers`, { schema: SupplierListSchema });
     },
-    async createSupplier(body: NewSupplier): Promise<void> {
-      await post("/suppliers", body);
+    /** Contact details: `isCurrent` keeps them with the sign-in that typed them, through a token refresh and retry. */
+    async createSupplier(body: NewSupplier, isCurrent: () => boolean): Promise<void> {
+      await client.request("POST", `${INV}/suppliers`, { body, isCurrent });
     },
     /** Items at or below par at this location, by preferred supplier. */
     async suggestions(locationId: string): Promise<SuggestionBlock[]> {
