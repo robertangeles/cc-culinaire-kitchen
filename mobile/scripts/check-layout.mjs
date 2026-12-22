@@ -88,7 +88,8 @@ async function check(width, height, scale, offline) {
   const search = page.getByRole("textbox", { name: "Search the catalogue" });
   let smallest = Infinity;
   const measureControls = async () => {
-    for (const box of await page.locator("[role=button], [role=tab], input").evaluateAll((all) => all.map((e) => e.getBoundingClientRect().toJSON()))) {
+    // react-native-web gives a Pressable without a role a tab stop, so it is still measured.
+    for (const box of await page.locator('[role=button], [role=tab], input, [tabindex]:not([tabindex="-1"])').evaluateAll((all) => all.map((e) => e.getBoundingClientRect().toJSON()))) {
       if (box.width && box.height) smallest = Math.min(smallest, box.width, box.height);
     }
   };
@@ -137,7 +138,7 @@ async function check(width, height, scale, offline) {
   };
   await search.fill("lime p");
   await compare("new query", 1);
-  for (const [label, reset, count] of [["Beverages", "All categories", 0], ["Used here", "Default", 1]]) {
+  for (const [label, reset, count] of [["Beverages", "All categories", 0], ["Used here", "Default", 1], ["Kitchen Ingredient", "All types", 1]]) {
     for (const [tab, expected] of [[label, count], [reset, 1]]) {
       await page.getByRole("button", { name: /^Filters/ }).click();
       await page.getByRole("tab", { name: tab, exact: true }).click();
