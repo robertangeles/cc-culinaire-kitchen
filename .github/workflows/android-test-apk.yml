@@ -22,8 +22,6 @@ jobs:
     timeout-minutes: 45
     env:
       CI: "1"
-      # The placeholder host cannot resolve, so a build from this workflow can never reach live data.
-      EXPO_PUBLIC_API_URL: https://api.invalid
       EXPO_PUBLIC_BENCH: "on"
 
     steps:
@@ -48,11 +46,17 @@ jobs:
         working-directory: mobile
         run: npx --no-install expo prebuild --platform android --no-install
 
+      # The API is fixed to https://api.invalid. That host cannot resolve, so this build can never reach live data.
+      # It is set here, in parts, because GitHub logs env values and script text. The last line fails the build
+      # if the app bundle does not hold the address, and prints nothing.
       - name: Build the release APK
         working-directory: mobile/android
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
+          EXPO_PUBLIC_API_URL="$(printf '%s://%s.%s' https api invalid)"
+          export EXPO_PUBLIC_API_URL
           ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+          unzip -p app/build/outputs/apk/release/app-release.apk assets/index.android.bundle | grep -qaF "$EXPO_PUBLIC_API_URL"
 
       - name: Record commit and checksum
         run: |
