@@ -1,4 +1,4 @@
-import { ApiError, type ApiClient, type TokenStore } from "./client";
+import { ApiError, type ApiClient, type SignInStore, type TokenStore } from "./client";
 import { LocationContextSchema, LoginReplySchema, MeReplySchema, RegisterReplySchema, type AuthUser, type LocationContext, type LoginReply, type StoreLocation } from "@culinaire/shared/schemas/auth";
 
 export type { AuthUser, LocationContext, StoreLocation };
@@ -58,8 +58,9 @@ export function createAuthApi(client: ApiClient, tokenStore: TokenStore) {
      * sign-in began from it (an account with no password must have signed in within 10 minutes); the web sends the cookie.
      */
     async linkApple(credential: AppleCredential, proof: LinkProof): Promise<void> {
+      const isCurrent = (tokenStore as Partial<SignInStore>).lease?.();
       const tokens = await tokenStore.load();
-      await client.request("POST", "/api/auth/apple/link", { body: { ...credential, ...proof, refreshToken: tokens?.refreshToken } });
+      await client.request("POST", "/api/auth/apple/link", { body: { ...credential, ...proof, refreshToken: tokens?.refreshToken }, isCurrent });
     },
 
     /** Creates the account only: nobody is signed in, and the person finishes verifying from the email the server sends. */
@@ -87,6 +88,7 @@ export function createAuthApi(client: ApiClient, tokenStore: TokenStore) {
 
     /** Revoke the refresh token on the server if we can; the device tokens go either way. */
     async signOut(): Promise<void> {
+      (tokenStore as Partial<SignInStore>).end?.();
       const tokens = await tokenStore.load();
       try {
         if (tokens) await client.request("POST", "/api/auth/logout", { body: { refreshToken: tokens.refreshToken }, auth: false });

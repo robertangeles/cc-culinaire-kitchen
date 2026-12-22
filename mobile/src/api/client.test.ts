@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
-import { createApiClient, ApiError, type TokenStore, type Tokens } from "./client";
+import { createApiClient, ApiError, trackSignIns, type TokenStore, type Tokens } from "./client";
+import { createAccountApi } from "./account";
+import { createAuthApi } from "./auth";
+import { createNotificationsApi } from "../notifications/notificationsApi";
 
 function memoryTokens(initial: Tokens | null): TokenStore & { current: Tokens | null } {
   const store = {
@@ -26,10 +29,169 @@ function setup(responses: Array<Response | Error | ((req: Request) => Response |
     return typeof next === "function" ? next(req) : next;
   });
   const store = memoryTokens(tokens);
+  const signIns = trackSignIns(store);
   const onSessionExpired = vi.fn();
-  const client = createApiClient({ baseUrl: "https://api.test", tokenStore: store, appVersion: "0.1.0", fetchFn, onSessionExpired, timeoutMs: 50 });
-  return { client, store, seen, fetchFn, onSessionExpired };
+  const client = createApiClient({ baseUrl: "https://api.test", tokenStore: signIns, appVersion: "0.1.0", fetchFn, onSessionExpired, timeoutMs: 50 });
+  return { client, store, signIns, seen, fetchFn, onSessionExpired };
 }
+
+describe("work belongs to the sign-in that started it", () => {
+  const gate = <T = void>() => {
+    let open!: (v: T) => void;
+    return { promise: new Promise<T>((r) => (open = r)), open };
+  };
+  const B = { accessToken: "B1", refreshToken: "R1" }; // the same account again: same refresh token, new sign-in
+  const rotated = () => json(200, { tokens: { accessToken: "A2", refreshToken: "R2" } });
+  const switches = [["signed out", null], ["signed in again", B]] as const;
+  const change = (s: TokenStore, to: Tokens | null) => (to ? s.save(to) : s.clear());
+  const sent = (seen: Request[]) => seen.map((r) => r.headers.get("authorization"));
+
+  it.each(switches)("sends nothing when %s during the token load", async (_, to) => {
+    const t = setup([]);
+    const load = t.store.load;
+    const held = gate();
+    t.store.load = async () => (await held.promise, load());
+    const call = t.client.request("POST", "/api/x", { body: {} });
+    await change(t.signIns, to);
+    held.open();
+    await expect(call).rejects.toMatchObject({ code: to ? "aborted" : "unauthorized" });
+    expect(t.fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each([["success", rotated], ["refusal", () => json(401, {})]] as const)("sign-out still waiting on the server: a late refresh %s is dropped", async (_, answer) => {
+    const reply = gate<Response>();
+    const logout = gate<Response>();
+    const t = setup([json(401, {}), json(401, {}), () => reply.promise, () => logout.promise]);
+    const save = vi.spyOn(t.store, "save");
+    const clear = vi.spyOn(t.store, "clear");
+    const calls = Promise.allSettled([t.client.request("GET", "/api/a"), t.client.request("GET", "/api/b")]);
+    await vi.waitFor(() => expect(t.seen).toHaveLength(3));
+    const signedOut = createAuthApi(t.client, t.signIns).signOut();
+    await vi.waitFor(() => expect(t.seen).toHaveLength(4));
+    reply.open(answer());
+    expect((await calls).map((c) => c.status === "rejected" && c.reason.code)).toEqual(["aborted", "aborted"]);
+    expect([save.mock.calls.length, clear.mock.calls.length]).toEqual([0, 0]);
+    expect(t.store.current).toEqual({ accessToken: "A1", refreshToken: "R1" });
+    logout.open(json(200, {}));
+    await signedOut;
+    expect([t.store.current, t.fetchFn.mock.calls.length, t.onSessionExpired.mock.calls.length]).toEqual([null, 4, 0]);
+  });
+
+  it.each(switches)("does not refresh or retry a 401 that lands after %s", async (_, to) => {
+    const reply = gate<Response>();
+    const t = setup([() => reply.promise]);
+    const call = t.client.request("GET", "/api/x");
+    await vi.waitFor(() => expect(t.seen).toHaveLength(1));
+    await change(t.signIns, to);
+    reply.open(json(401, {}));
+    await expect(call).rejects.toMatchObject({ code: "aborted" });
+    expect(t.fetchFn).toHaveBeenCalledTimes(1);
+    expect(t.store.current).toEqual(to);
+    expect(t.onSessionExpired).not.toHaveBeenCalled();
+  });
+
+  it.each(switches.flatMap(([how, to]) => [[how, "success", to, rotated], [how, "refusal", to, () => json(401, {})]] as const))(
+    "%s: a late refresh %s writes nothing, retries nothing and expires nothing",
+    async (_, __, to, answer) => {
+      const reply = gate<Response>();
+      const t = setup([json(401, {}), () => reply.promise]);
+      const save = vi.spyOn(t.store, "save");
+      const clear = vi.spyOn(t.store, "clear");
+      const call = t.client.request("GET", "/api/x");
+      await vi.waitFor(() => expect(t.seen).toHaveLength(2));
+      await change(t.signIns, to);
+      reply.open(answer());
+      await expect(call).rejects.toMatchObject({ code: "aborted" });
+      expect(t.fetchFn).toHaveBeenCalledTimes(2);
+      expect([save.mock.calls.length, clear.mock.calls.length]).toEqual(to ? [1, 0] : [0, 1]); // the switch's own write only
+      expect(t.store.current).toEqual(to);
+      expect(t.onSessionExpired).not.toHaveBeenCalled();
+    },
+  );
+
+  it("gives the new sign-in its own refresh, which the old one's end does not drop", async () => {
+    const old = gate<Response>();
+    const fresh = gate<Response>();
+    const late = gate<Response>();
+    const t = setup([json(401, {}), () => old.promise, json(401, {}), () => fresh.promise, () => late.promise, json(200, 1), json(200, 2)]);
+    const first = t.client.request("GET", "/api/a").catch((e) => e);
+    await vi.waitFor(() => expect(t.seen).toHaveLength(2));
+    await t.signIns.save({ accessToken: "B1", refreshToken: "RB" });
+    const second = t.client.request("GET", "/api/b");
+    await vi.waitFor(() => expect(t.seen).toHaveLength(4)); // it did not join the old job
+    const third = t.client.request("GET", "/api/c");
+    await vi.waitFor(() => expect(t.seen).toHaveLength(5));
+    old.open(rotated());
+    expect(await first).toMatchObject({ code: "aborted" });
+    late.open(json(401, {})); // joins the new job, still running
+    await new Promise((r) => setTimeout(r));
+    fresh.open(json(200, { tokens: { accessToken: "B2", refreshToken: "RB" } }));
+    expect(await Promise.all([second, third])).toEqual([1, 2]);
+    expect(t.seen.filter((r) => r.url.endsWith("/refresh"))).toHaveLength(2);
+    expect(sent(t.seen).slice(5)).toEqual(["Bearer B2", "Bearer B2"]);
+    expect(t.store.current).toEqual({ accessToken: "B2", refreshToken: "RB" });
+  });
+
+  it.each(switches.flatMap(([how, to]) => [[how, "save", to, rotated], [how, "clear", to, () => json(401, {})]] as const))(
+    "%s while the refresh's %s is still being written: the switch wins",
+    async (_, write, to, answer) => {
+      const t = setup([json(401, {}), answer()]);
+      const real = t.store[write] as (tokens?: Tokens) => Promise<void>;
+      const held = gate();
+      const started = vi.fn();
+      t.store[write] = async (tokens?: Tokens) => {
+        if (!started.mock.calls.length) await (started(), held.promise);
+        await real(tokens!);
+      };
+      const call = t.client.request("GET", "/api/x");
+      await vi.waitFor(() => expect(started).toHaveBeenCalled());
+      const switched = change(t.signIns, to);
+      held.open();
+      await switched;
+      await expect(call).rejects.toMatchObject({ code: "aborted" });
+      expect(t.fetchFn).toHaveBeenCalledTimes(2);
+      expect(t.store.current).toEqual(to);
+      expect(t.onSessionExpired).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses a token another request already rotated, without refreshing again", async () => {
+    const slow = gate<Response>();
+    const t = setup([() => slow.promise, json(401, {}), rotated(), json(200, 2), json(200, 1)]);
+    const first = t.client.request("GET", "/api/a");
+    await vi.waitFor(() => expect(t.seen).toHaveLength(1));
+    expect(await t.client.request("GET", "/api/b")).toBe(2);
+    slow.open(json(401, {}));
+    expect(await first).toBe(1);
+    expect(sent(t.seen)).toEqual(["Bearer A1", "Bearer A1", null, "Bearer A2", "Bearer A2"]);
+  });
+
+  type Built = ReturnType<typeof setup>;
+  const bodyReaders: [string, (t: Built) => Promise<unknown>][] = [
+    ["registerDevice", (t) => createNotificationsApi(t.client, t.signIns).registerDevice("device-token", "android")],
+    ["linkApple", (t) => createAuthApi(t.client, t.signIns).linkApple({ identityToken: "I", nonce: "N" }, {})],
+    ["changePassword", (t) => createAccountApi(t.client, t.signIns).changePassword("old", "new")],
+    ["deleteAccount", (t) => createAccountApi(t.client, t.signIns).deleteAccount({})],
+  ];
+
+  it.each(bodyReaders)("%s does not send a refresh token read before the sign-in was replaced", async (_, run) => {
+    const to = B;
+    const t = setup([]);
+    const load = t.store.load;
+    const held = gate();
+    t.store.load = async () => {
+      const tokens = await load();
+      await held.promise;
+      return tokens;
+    };
+    const call = run(t);
+    await new Promise((r) => setTimeout(r));
+    await change(t.signIns, to);
+    held.open();
+    await expect(call).rejects.toMatchObject({ code: "aborted" });
+    expect(t.fetchFn).not.toHaveBeenCalled();
+  });
+});
 
 describe("api client request basics", () => {
   it("sends the bearer token, app version and JSON body, and returns parsed JSON", async () => {
