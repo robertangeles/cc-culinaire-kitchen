@@ -1,8 +1,9 @@
 /**
  * Auth and email log records hold fixed words only. All values here are synthetic.
- * Failures report marker labels, never captured lines.
+ * A failed assertion reports marker labels, counts or booleans, never a captured value.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { inspect, isDeepStrictEqual } from "node:util";
 import type { Request, Response } from "express";
 
 const h = vi.hoisted(() => {
@@ -96,6 +97,8 @@ function records() {
     return rest;
   });
 }
+/** Exact comparison for captured values. A mismatch prints only `false` and `true`, never the values. */
+const exact = (actual: unknown, expected: unknown) => expect(isDeepStrictEqual(actual, expected)).toBe(true);
 const info = (name: string, msg: string, fields: object) => ({ level: 30, name, msg, ...fields });
 const failure = (name: string, msg: string, operation: string, category = "unknown", level = 50) =>
   ({ level, name, msg, operation, failure: category });
@@ -123,6 +126,34 @@ it("control: the marker scan catches each way pino can carry a value", async () 
   }
 });
 
+it("control: a mismatched response or log record fails without carrying the value", async () => {
+  // Joined at run time and absent from MARK, so it gets past the marker scan and no code frame can show it.
+  const unlisted = ["SYN", "UNLISTED", "VALUE"].join("-");
+  const { default: pino } = await import("pino");
+  const log = pino({ name: "control" });
+  const wanted = [{ level: 30, name: "control", msg: "fixed" }];
+  const res = response();
+  res.json({ error: unlisted });
+  const mismatches = [
+    () => exact(res.json.mock.calls, [[{ error: "Internal server error" }]]),
+    ...[() => log.info({ extra: unlisted }, "fixed"), () => log.info(unlisted)].map((write) => () => {
+      h.lines.length = 0;
+      write();
+      exact(records(), wanted);
+    }),
+  ];
+  for (const mismatch of mismatches) {
+    let thrown: unknown;
+    try {
+      mismatch();
+    } catch (error) {
+      thrown = error;
+    }
+    const shown = inspect(thrown, { depth: Infinity, showHidden: true, maxStringLength: Infinity });
+    expect([shown.includes("expected false to be true"), shown.includes(unlisted)]).toEqual([true, false]);
+  }
+});
+
 describe("auth logs", () => {
   const body = { name: MARK.name, email: MARK.address, password: "Passw0rdx" };
 
@@ -135,10 +166,10 @@ describe("auth logs", () => {
     const res = response();
     await auth.handleRegister(request({ ...body, guestToken }), res, vi.fn());
     process.env.RESEND_API_KEY = "re_test";
-    expect(res.status.mock.calls).toEqual([[201]]);
+    exact(res.status.mock.calls, [[201]]);
     expect(res.json.mock.calls[0][0].userId === Number(MARK.userId)).toBe(true);
     const linked = info("authController", "Guest conversations linked to new user", { operation: "link_guest" });
-    expect(records()).toEqual([
+    exact(records(), [
       ...(guestToken ? [linked] : []),
       info("authController", "User registered", { operation: "register", autoVerified: !key }),
     ]);
@@ -149,8 +180,8 @@ describe("auth logs", () => {
     vi.mocked(linkGuestConversations).mockRejectedValueOnce(rawError());
     const res = response();
     await auth.handleRegister(request({ ...body, guestToken: MARK.token }), res, vi.fn());
-    expect(res.status.mock.calls).toEqual([[201]]);
-    expect(records()[0]).toEqual(failure("authController", "Failed to link guest conversations (non-fatal)", "link_guest", "unknown", 40));
+    exact(res.status.mock.calls, [[201]]);
+    exact(records()[0], failure("authController", "Failed to link guest conversations (non-fatal)", "link_guest", "unknown", 40));
   });
 
   it.each([
@@ -165,9 +196,9 @@ describe("auth logs", () => {
     expect(next.mock.calls.length === 1 && next.mock.calls[0][0] === err).toBe(true);
     expect([res.status, res.json, res.cookie, res.redirect].flatMap((f) => f.mock.calls).length).toBe(0);
     errorHandler(err, request(), res, vi.fn());
-    expect(res.status.mock.calls).toEqual([[500]]);
-    expect(res.json.mock.calls).toEqual([[{ error: "Internal server error" }]]);
-    expect(records()).toEqual([
+    exact(res.status.mock.calls, [[500]]);
+    exact(res.json.mock.calls, [[{ error: "Internal server error" }]]);
+    exact(records(), [
       failure("authController", msg, operation, category),
       { level: 50, msg: "Unhandled error", operation: "request", failure: category },
     ]);
@@ -187,8 +218,8 @@ describe("auth logs", () => {
     const next = vi.fn();
     const handler = service === "loginUser" ? auth.handleLogin : auth.handleGoogleIdToken;
     await handler(request({ email: MARK.address, password: "x", idToken: MARK.token }), res, next);
-    expect(res.status.mock.calls).toEqual([[status]]);
-    expect(res.json.mock.calls).toEqual([[{ error }]]);
+    exact(res.status.mock.calls, [[status]]);
+    exact(res.json.mock.calls, [[{ error }]]);
     expect(next.mock.calls.length + res.cookie.mock.calls.length + h.lines.length).toBe(0);
   });
 
@@ -197,9 +228,11 @@ describe("auth logs", () => {
     const res = response();
     const next = vi.fn();
     await auth.handleGoogleCallback(request({}, { query: { code: MARK.token } }), res, next);
-    expect(res.redirect.mock.calls).toEqual([[expect.stringMatching(/\/login\?error=oauth_failed$/)]]);
+    const [target, ...others] = res.redirect.mock.calls.flat() as unknown[];
+    expect(res.redirect.mock.calls.length === 1 && others.length === 0).toBe(true);
+    expect(typeof target === "string" && /\/login\?error=oauth_failed$/.test(target)).toBe(true);
     expect([next, res.status, res.json, res.cookie].flatMap((f) => f.mock.calls).length).toBe(0);
-    expect(records()).toEqual([failure("authController", "Google OAuth callback failed", "google_callback")]);
+    exact(records(), [failure("authController", "Google OAuth callback failed", "google_callback")]);
   });
 });
 
@@ -213,7 +246,7 @@ describe("email logs", () => {
   ])("%s: fixed record, same result", async (msg, operation, run) => {
     const result = (await run()) as { sent: boolean; error?: string } | undefined;
     expect(result === undefined || (!result.sent && result.error === providerError.message)).toBe(true);
-    expect(records()).toEqual([failure("emailService", msg, operation)]);
+    exact(records(), [failure("emailService", msg, operation)]);
   });
 
   it("recipe attachment failure then a successful send: two fixed records", async () => {
@@ -221,8 +254,8 @@ describe("email logs", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(rawError()));
     const result = await email.sendRecipeEmail(MARK.address, recipe, `/uploads/${MARK.token}`, null, MARK.recipeId);
     vi.unstubAllGlobals();
-    expect(result).toEqual({ sent: true });
-    expect(records()).toEqual([
+    exact(result, { sent: true });
+    exact(records(), [
       failure("emailService", "Failed to attach hero image to recipe email", "attach_recipe_image", "unknown", 40),
       info("emailService", "Recipe email sent", { operation: "send_recipe_email" }),
     ]);
@@ -231,9 +264,9 @@ describe("email logs", () => {
   it("recipe send failure through the controller: two fixed records, same 502", async () => {
     const res = response();
     await handleEmailRecipe(request({ to: MARK.address }, { params: { id: MARK.recipeId } }), res, vi.fn());
-    expect(res.status.mock.calls).toEqual([[502]]);
-    expect(res.json.mock.calls).toEqual([[{ error: "The email could not be sent. Please try again later.", code: "EMAIL_FAILED" }]]);
-    expect(records()).toEqual([
+    exact(res.status.mock.calls, [[502]]);
+    exact(res.json.mock.calls, [[{ error: "The email could not be sent. Please try again later.", code: "EMAIL_FAILED" }]]);
+    exact(records(), [
       failure("emailService", "Failed to send recipe email", "send_recipe_email"),
       failure("recipeController", "handleEmailRecipe: email not sent", "send_recipe_email"),
     ]);
@@ -253,13 +286,14 @@ describe("email logs", () => {
     h.send.mockResolvedValue({ error: null });
     const { res } = await emailOrder();
     expect(res.json.mock.calls[0][0].to === MARK.address).toBe(true);
-    expect(records()).toEqual([info("emailService", "Purchase order email sent", { operation: "send_purchase_order_email" })]);
+    exact(records(), [info("emailService", "Purchase order email sent", { operation: "send_purchase_order_email" })]);
   });
 
   it("PO failure logs fixed records and forwards the same 502", async () => {
     const { next } = await emailOrder();
-    expect(next.mock.calls[0][0]).toMatchObject({ statusCode: 502, code: "EMAIL_FAILED" });
-    expect(records()).toEqual([
+    const forwarded = next.mock.calls[0][0] as { statusCode?: number; code?: string } | undefined;
+    expect(forwarded?.statusCode === 502 && forwarded.code === "EMAIL_FAILED").toBe(true);
+    exact(records(), [
       failure("emailService", "Failed to send purchase order email", "send_purchase_order_email"),
       failure("purchaseOrderService", "Supplier email failed", "send_purchase_order_email"),
     ]);
@@ -277,6 +311,6 @@ describe("email logs", () => {
           failure("emailService", "Failed to send direct email", "send_direct_email"),
           failure("notificationService", "Email notification failed", "send_email_notification"),
         ];
-    expect(records()).toEqual(notified);
+    exact(records(), notified);
   });
 });
