@@ -10,7 +10,8 @@ import { createDraftStore, type DraftStore } from "./draftStore";
 import { PAGE, type OrdersApi } from "./ordersApi";
 import { FILTERS, loadMessage, orderRights, PENDING, type FilterLabel, type OrderRights } from "./orderView";
 
-export interface OrdersCtx {
+/** `retire`: the account or location has gone, so every list stops asking and storing. */
+export interface OrdersCtx extends Pick<CachedList<unknown>, "retire" | "revive"> {
   api: OrdersApi;
   rights: OrderRights;
   /** One list per filter, kept apart so switching filters shows what that one last had. */
@@ -26,9 +27,6 @@ export interface OrdersCtx {
   editDraft(poId: string): DraftStore;
   /** The row a list last had for an order: some fields are sent only there. */
   known(poId: string): OrderSummary | undefined;
-  /** The account or location has gone: every list stops asking and storing. */
-  retire(): void;
-  revive(): void;
   /** False from the token clear of the sign-in these were made for. */
   signedIn(): boolean;
 }
@@ -70,13 +68,7 @@ export function createOrders({ api, kv, user, locationId, now }: { api: OrdersAp
     known(poId) {
       return [approvals, ...lists.values()].flatMap((l) => l.getSnapshot().items).find((o) => o.poId === poId);
     },
-    retire() {
-      retired = true;
-      made.forEach((l) => l.retire());
-    },
-    revive() {
-      retired = false;
-      made.forEach((l) => l.revive());
-    },
+    retire: () => ((retired = true), made.forEach((l) => l.retire())),
+    revive: () => ((retired = false), made.forEach((l) => l.revive())),
   };
 }

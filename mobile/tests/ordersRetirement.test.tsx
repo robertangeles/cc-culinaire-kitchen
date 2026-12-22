@@ -34,6 +34,8 @@ const held = <T,>() => {
   const promise = new Promise<T>((a, b) => ((ok = a), (no = b)));
   return { promise, ok, no };
 };
+const calls = () => [request, kv.get, kv.set, kv.delete].map((f) => f.mock.calls.length);
+const forget = () => [request, kv.get, kv.set, kv.delete].forEach((f) => f.mockClear());
 
 beforeEach(() => {
   stored.clear();
@@ -42,33 +44,22 @@ beforeEach(() => {
   kv.set.mockReset().mockImplementation(async (k: string, v: string) => void stored.set(k, v));
   kv.delete.mockReset().mockImplementation(async (k: string) => void stored.delete(k));
 });
-
 function mount() {
   let ctx!: OrdersCtx;
   const Probe = () => ((ctx = useOrders()), null);
-  const at = (locationId = "L1", user = admin) => (
-    <OrdersProvider user={user} locationId={locationId}>
-      <Probe />
-    </OrdersProvider>
-  );
-  const view = render(at());
-  return { view, at, ctx: () => ctx };
+  const at = (locationId = "L1", user = admin) => <OrdersProvider user={user} locationId={locationId}><Probe /></OrdersProvider>;
+  return { view: render(at()), at, ctx: () => ctx };
 }
-
 const leaving = {
   "sign-out": (m: ReturnType<typeof mount>) => m.view.unmount(),
   "another sign-in": (m: ReturnType<typeof mount>) => m.view.rerender(m.at("L1", { ...admin, userId: 2 })),
   "changed permissions": (m: ReturnType<typeof mount>) => m.view.rerender(m.at("L1", { ...admin, permissions: ["purchasing:draft"] })),
   "another location": (m: ReturnType<typeof mount>) => m.view.rerender(m.at("L2")),
 };
-
-const lists: Array<[string, boolean, (c: OrdersCtx) => CachedList<unknown>]> = [
-  ...FILTERS.map((f): [string, boolean, (c: OrdersCtx) => CachedList<unknown>] => [`filter ${f.label}`, true, (c) => c.list(f.label)]),
-  ["approvals", true, (c) => c.approvals],
-  ["discrepancies", true, (c) => c.discrepancies],
-  ["credits", false, (c) => c.credits],
-  ["suggestions", false, (c) => c.suggestions],
-  ["suppliers", false, (c) => c.suppliers],
+type Pick = (c: OrdersCtx) => CachedList<unknown>;
+const lists: Array<[string, boolean, Pick]> = [
+  ...FILTERS.map((f): [string, boolean, Pick] => [`filter ${f.label}`, true, (c) => c.list(f.label)]),
+  ...(["approvals", "discrepancies", "credits", "suggestions", "suppliers"] as const).map((n, i): [string, boolean, Pick] => [n, i < 2, (c) => c[n]]),
 ];
 
 describe.each(lists)("%s", (_name, pages, pick) => {
@@ -76,68 +67,45 @@ describe.each(lists)("%s", (_name, pages, pick) => {
     const m = mount();
     const old = m.ctx();
     await act(async () => leaving[how](m));
-    request.mockClear();
-    kv.get.mockClear();
-    kv.set.mockClear();
+    forget();
     // First asked for here, so a filter is made after its context was left.
     await act(async () => pick(old).refresh());
     await act(async () => pick(old).loadMore());
-    expect([request.mock.calls.length, kv.get.mock.calls.length, kv.set.mock.calls.length, kv.delete.mock.calls.length]).toEqual([0, 0, 0, 0]);
+    expect(calls()).toEqual([0, 0, 0, 0]);
   });
-
-  it.each([
-    ["success", (r: ReturnType<typeof held>) => r.ok(reply)],
-    ["refusal", (r: ReturnType<typeof held>) => r.no(new ApiError("forbidden"))],
-    ["offline failure", (r: ReturnType<typeof held>) => r.no(new ApiError("network"))],
-  ])("a late %s changes nothing, on screen or for the next owner of the same copy", async (_reply, finish) => {
-    const m = mount();
-    const late = held();
+  it.each([["success", (r: ReturnType<typeof held>) => r.ok(reply)], ["refusal", (r: ReturnType<typeof held>) => r.no(new ApiError("forbidden"))], ["offline failure", (r: ReturnType<typeof held>) => r.no(new ApiError("network"))]])("a late %s changes nothing, on screen or for the next owner of the same copy", async (_reply, finish) => {
+    const m = mount(), late = held();
     request.mockReturnValueOnce(late.promise);
-    const list = pick(m.ctx());
-    const run = list.refresh();
+    const list = pick(m.ctx()), run = list.refresh();
     m.view.unmount();
     await pick(mount().ctx()).refresh();
     const copy = [...stored];
-    kv.get.mockClear();
-    kv.set.mockClear();
+    forget();
     await act(async () => (finish(late), run));
     expect(list.getSnapshot()).toMatchObject({ phase: "loading", items: [] });
-    expect([kv.get.mock.calls.length, kv.set.mock.calls.length, kv.delete.mock.calls.length]).toEqual([0, 0, 0]);
+    expect(calls()).toEqual([0, 0, 0, 0]);
     expect([...stored]).toEqual(copy);
   });
-
-  it.runIf(pages)("with another page waiting, leaving stops it being asked for", async () => {
-    const m = mount();
-    const list = pick(m.ctx());
-    await act(async () => list.refresh());
-    expect(list.getSnapshot().hasMore).toBe(true);
-    m.view.unmount();
-    request.mockClear();
-    await act(async () => list.loadMore());
-    expect(request).not.toHaveBeenCalled();
-    expect(list.getSnapshot().loadingMore).toBe(false);
-  });
-
   it("an offline copy read after leaving is not shown", async () => {
-    const m = mount();
-    const read = held<string>();
+    const m = mount(), read = held<string>();
     kv.get.mockReturnValueOnce(read.promise);
     request.mockRejectedValueOnce(new ApiError("network"));
-    const list = pick(m.ctx());
-    const run = list.refresh();
+    const list = pick(m.ctx()), run = list.refresh();
     await act(async () => {});
     m.view.unmount();
     await act(async () => (read.ok(JSON.stringify({ at: "2026-11-25T08:00:00Z", items: [] })), run));
     expect(list.getSnapshot()).toMatchObject({ phase: "loading", savedAt: null });
   });
-
-  it("the current owner still falls back offline" + (pages ? " and pages" : ""), async () => {
+  it("the current owner still falls back offline" + (pages ? " and pages, until it leaves with another page waiting" : ""), async () => {
     const list = pick(mount().ctx());
     if (pages) {
       await list.refresh();
+      expect(list.getSnapshot().hasMore).toBe(true);
       await list.loadMore();
-      expect(request).toHaveBeenCalledTimes(2);
       cleanup();
+      await act(async () => list.loadMore());
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(list.getSnapshot()).toMatchObject({ hasMore: true, loadingMore: false });
     }
     stored.clear();
     request.mockResolvedValueOnce(Object.assign([], { suppliers: [] })).mockRejectedValueOnce(new ApiError("network"));
@@ -150,39 +118,27 @@ describe.each(lists)("%s", (_name, pages, pick) => {
 
 // The real session and token store. The saved-user cleanup is held, so the session still says "ready" and the screens stay up.
 const location = { storeLocationId: "L1", locationName: "Main" };
-
 async function signedIn(screens?: ReactNode, replies: (path: string) => unknown = () => reply) {
-  const answer = async (_method: string, path: string): Promise<unknown> => {
+  request.mockImplementation(async (_method: string, path: string): Promise<unknown> => {
     if (path === "/api/auth/login") return { user: admin, tokens: { accessToken: "a", refreshToken: "r" } };
     if (path === "/api/users/location-context") return { locations: [location], selectedLocationId: "L1" };
     return replies(path);
-  };
-  request.mockImplementation(answer);
+  });
   const tokenStore = createSecureTokenStore();
   const cleanupHeld = held<void>();
-  const session = createSession({
-    api: createAuthApi({ request } as unknown as ApiClient, tokenStore),
-    hasTokens: async () => false,
-    snapshots: { load: async () => null, save: async (s) => (s ? undefined : cleanupHeld.promise) },
-  });
+  const snapshots = { load: async () => null, save: async (s: unknown) => (s ? undefined : cleanupHeld.promise) };
+  const session = createSession({ api: createAuthApi({ request } as unknown as ApiClient, tokenStore), hasTokens: async () => false, snapshots });
   await session.signIn("chef@example.test", "made-up");
   let ctx: OrdersCtx | undefined;
   const Probe = () => ((ctx = useOrders()), null);
   const App = () => {
     const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
-    const { state } = snapshot;
-    shown.session = snapshot;
-    return state.phase === "ready" ? (
-      <OrdersProvider user={state.user} locationId={state.location.storeLocationId}>
-        <Probe />
-        {screens}
-      </OrdersProvider>
-    ) : null;
+    const { state } = (shown.session = snapshot);
+    return state.phase === "ready" ? <OrdersProvider user={state.user} locationId={state.location.storeLocationId}><Probe />{screens}</OrdersProvider> : null;
   };
   render(<App />, { wrapper: ({ children }) => <LockContextProvider value={{ confirm }}>{children}</LockContextProvider> });
   return { session, tokenStore, cleanupHeld, ctx: () => ctx! };
 }
-
 const endings = {
   "sign-out": (s: Awaited<ReturnType<typeof signedIn>>) => void s.session.signOut(),
   "account deletion": (s: Awaited<ReturnType<typeof signedIn>>) => void s.session.accountDeleted(),
@@ -196,33 +152,24 @@ describe.each(lists)("%s, while the sign-in is ending", (_name, pages, pick) => 
     const list = pick(s.ctx());
     await act(async () => list.refresh());
     expect(list.getSnapshot()).toMatchObject({ phase: "ready", hasMore: pages });
-    // A second copy with its next page still to ask for.
-    const idle = pick(mount().ctx());
+    // A second copy with its next page still to ask for, and two more for replies on their way.
+    const [idle, other, third] = [0, 1, 2].map(() => pick(mount().ctx()));
     await act(async () => idle.refresh());
     expect(idle.getSnapshot().hasMore).toBe(pages);
     // Three replies on their way: a later page, a refusal and an offline failure that will want the saved copy.
     const [more, refused, offline] = [held(), held(), held()];
-    const other = pick(mount().ctx());
-    const third = pick(mount().ctx());
     request.mockReturnValueOnce(more.promise).mockReturnValueOnce(refused.promise).mockReturnValueOnce(offline.promise);
     const runs = [pages ? list.loadMore() : list.refresh(), other.refresh(), third.refresh()];
     await act(async () => endings[how](s));
     const published = vi.fn();
     [list, idle, other, third].forEach((l) => l.subscribe(published));
     expect(s.session.getSnapshot().state.phase).toBe("ready");
-    [request, kv.get, kv.set, kv.delete].forEach((f) => f.mockClear());
-
-    await act(async () => {
-      more.ok(reply);
-      refused.no(new ApiError("forbidden"));
-      offline.no(new ApiError("network"));
-      await Promise.all(runs);
-    });
+    forget();
+    await act(async () => (more.ok(reply), refused.no(new ApiError("forbidden")), offline.no(new ApiError("network")), Promise.all(runs)));
     await act(async () => list.refresh());
     await act(async () => idle.loadMore());
     // A tab first opened now shows no screen at all.
     expect(mount().ctx()).toBeUndefined();
-
     // The new tab's provider restores its draft, which is not a cached list and is not this change's to stop.
     const read = kv.get.mock.calls.filter(([k]) => !String(k).startsWith("orders.draft."));
     expect([request.mock.calls.length, read.length, kv.set.mock.calls.length, kv.delete.mock.calls.length]).toEqual([0, 0, 0, 0]);
@@ -233,38 +180,48 @@ describe.each(lists)("%s, while the sign-in is ending", (_name, pages, pick) => 
   });
 });
 
+// One row every list can read back, marked with the sign-in that downloaded it.
+const marked = (mark: string) => () => {
+  const rows = [{ ...order(), ...discrepancy(), poId: mark, discrepancyId: mark, supplierId: mark, creditNoteId: mark, creditAmount: 1, lines: [] }];
+  return Object.assign(rows, { suppliers: rows });
+};
+const refreshAll = async (ctx: OrdersCtx, which = lists) => { for (const [, , pick] of which) await act(async () => pick(ctx).refresh()); };
+// The phone's copy of each list, in the order of `lists`.
+const keys = [...FILTERS.map((f) => `L1.${f.label}`), "L1.approvals", "discrepancies", "credits", "L1.suggestions", "suppliers"].map((name) => `orders.1.${name}`);
 // The client's order on a refused refresh: the tokens clear, then the list hears "unauthorized". A new sign-in can land between.
-it.each(["no new sign-in", "a new sign-in", "a new sign-in has saved its lists"])("a refused refresh heard after %s removes only copies the ended sign-in left", async (after) => {
-  const s = await signedIn();
+it.each(["no new sign-in", "a new sign-in", "a new sign-in has saved every other list"])("a refused refresh heard after %s removes each copy the ended sign-in left, once", async (after) => {
+  const s = await signedIn(undefined, marked("old"));
+  await refreshAll(s.ctx());
+  expect([...stored.keys()].sort()).toEqual([...keys].sort());
   const late = held();
   request.mockReturnValue(late.promise);
-  const runs = lists.map(([, , pick]) => pick(s.ctx()).refresh());
+  // Two overlapping reads of each list share the refusal.
+  const runs = lists.flatMap(([, , pick]) => [pick(s.ctx()).refresh(), pick(s.ctx()).refresh()]);
   await act(async () => s.tokenStore.clear());
-  stored.set("orders.1.suppliers", "old copy").set("orders.1.L2.approvals", "another location");
-  if (after !== "no new sign-in") await s.tokenStore.save({ accessToken: "a", refreshToken: "r" });
-  const saves = after === "a new sign-in has saved its lists";
-  if (saves) {
-    request.mockResolvedValue(reply);
-    const fresh = mount().ctx();
-    for (const [, , pick] of lists) await act(async () => pick(fresh).refresh());
+  const published = vi.fn();
+  lists.forEach(([, , pick]) => pick(s.ctx()).subscribe(published));
+  stored.set("orders.1.L2.approvals", "another location");
+  const next = after === "no new sign-in" ? undefined : await signedIn(undefined, marked("new"));
+  const half = after.endsWith("every other list") ? lists.filter((_, i) => i % 2 === 0) : [];
+  const fresh = keys.filter((_, i) => half.includes(lists[i]));
+  if (next && half.length) {
+    kv.set.mockClear();
+    await refreshAll(next.ctx(), half);
+    expect(kv.set.mock.calls.map(([k]) => k)).toEqual(fresh);
+    expect(half[0][2](next.ctx()).lease()()).toBe(true);
   }
-  const copies = [...stored];
   await act(async () => (late.no(new ApiError("unauthorized")), Promise.all(runs)));
-  const deleted = kv.delete.mock.calls.map(([k]) => k);
-  expect([deleted.length, new Set(deleted).size]).toEqual(saves ? [0, 0] : [lists.length, lists.length]);
-  expect([...stored]).toEqual(saves ? copies : [["orders.1.L2.approvals", "another location"]]);
+  expect(published).not.toHaveBeenCalled();
+  expect(kv.delete.mock.calls.map(([k]) => k).sort()).toEqual(keys.filter((k) => !fresh.includes(k)).sort());
+  expect([...stored.keys()].sort()).toEqual(["orders.1.L2.approvals", ...fresh].sort());
+  const reader = await signedIn(undefined, () => Promise.reject(new ApiError("network")));
+  await refreshAll(reader.ctx());
+  lists.forEach(([, , pick], i) => expect(JSON.stringify(pick(reader.ctx()).getSnapshot().items)).toMatch(fresh.includes(keys[i]) ? /"new"/ : /^\[\]$/));
   s.cleanupHeld.ok();
 });
-
 // The real screens, with rows on them while the saved-user cleanup is held.
-const replyFor = (path: string) =>
-  path.includes("discrepanc") ? [discrepancy()] : path.includes("supplier") ? [{ supplierId: "s1", supplierName: "Fresh Farms" }] : [order()];
-
-it.each([
-  ["the orders list", <Orders key="o" />, /PO-100/],
-  ["the supplier list", <Suppliers key="s" />, /Fresh Farms/],
-  ["a credit note holding its own copy of a row", <CreditNoteEntry key="c" />, /Flour/],
-])("%s leaves the screen at the token clear", async (_name, screens, row) => {
+const replyFor = (path: string) => (path.includes("discrepanc") ? [discrepancy()] : path.includes("supplier") ? [{ supplierId: "s1", supplierName: "Fresh Farms" }] : [order()]);
+it.each([["the orders list", <Orders key="o" />, /PO-100/], ["the supplier list", <Suppliers key="s" />, /Fresh Farms/], ["a credit note holding its own copy of a row", <CreditNoteEntry key="c" />, /Flour/]])("%s leaves the screen at the token clear", async (_name, screens, row) => {
   searchParams.current = { discrepancyId: "d1" };
   const s = await signedIn(screens, replyFor);
   expect((await screen.findAllByText(row)).length).toBeGreaterThan(0);

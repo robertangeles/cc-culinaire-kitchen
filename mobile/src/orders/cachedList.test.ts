@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import type { KvStore } from "../storage/kv";
 import { ApiError } from "../api/client";
+import { signInEnded, signInLease, signInStarted } from "../auth/signInLease";
 import { createCachedList } from "./cachedList";
 
 type Row = { id: string };
@@ -9,8 +10,8 @@ const memoryKv = (): KvStore & { data: Map<string, string> } => {
   return { data, get: async (k) => data.get(k) ?? null, set: async (k, v) => void data.set(k, v), delete: async (k) => void data.delete(k) };
 };
 const rows = (...ids: string[]): Row[] => ids.map((id) => ({ id }));
-const make = (fetch: (offset: number) => Promise<Row[]>, kv: KvStore = memoryKv(), pageSize = 2) =>
-  createCachedList<Row>({ kv, key: "k", fetch, schema: { parse: (d) => d as Row[] }, id: (r) => r.id, pageSize, message: (e) => (e instanceof Error ? e.message : "?"), now: () => "2026-11-25T08:00:00Z" });
+const make = (fetch: (offset: number) => Promise<Row[]>, kv: KvStore = memoryKv(), pageSize = 2, signedIn?: () => boolean) =>
+  createCachedList<Row>({ signedIn, kv, key: "k", fetch, schema: { parse: (d) => d as Row[] }, id: (r) => r.id, pageSize, message: (e) => (e instanceof Error ? e.message : "?"), now: () => "2026-11-25T08:00:00Z" });
 const down = async () => { throw new ApiError("network"); };
 
 describe("a list kept on the phone", () => {
@@ -80,5 +81,40 @@ describe("a list kept on the phone", () => {
     slow(rows("old"));
     await first;
     expect(list.getSnapshot().items).toEqual(rows("new"));
+  });
+});
+
+describe("a refused refresh heard after its sign-in ended", () => {
+  // A list still live also deletes after its own failed write, hence two.
+  it.each([["succeeds", false, 0], ["succeeds", true, 0], ["fails", false, 2], ["fails", true, 1]])("waits for a later write that %s (its list retired: %s)", async (outcome, retired, deletes) => {
+    // A live sign-in's list, its copy saved by a normal write. Its next read waits for `refuse`.
+    signInStarted();
+    const kv = memoryKv();
+    let refuse!: () => void;
+    const late = new Promise<Row[]>((_, no) => (refuse = () => no(new ApiError("unauthorized"))));
+    const list = make(vi.fn(() => late).mockResolvedValueOnce(rows("old")), kv, 2, signInLease());
+    await list.refresh();
+    kv.data.set("unrelated", "kept");
+    const remove = vi.spyOn(kv, "delete");
+    const run = list.refresh();
+    signInEnded();
+    signInStarted();
+    const set = kv.set;
+    let finish: (() => void) | undefined;
+    kv.set = (k, v) => new Promise((ok, no) => (finish = () => (outcome === "fails" ? no(new Error("disk full")) : ok(set(k, v)))));
+    const next = make(async () => rows("new"), kv, 2, signInLease());
+    const writing = next.refresh();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    if (retired) next.retire();
+    refuse();
+    await new Promise((r) => setTimeout(r));
+    expect(remove).not.toHaveBeenCalled();
+    finish!();
+    await Promise.all([run, writing]);
+    expect(remove.mock.calls).toEqual(Array(deletes).fill(["k"]));
+    const offline = make(down, kv);
+    await offline.refresh();
+    expect(offline.getSnapshot().items).toEqual(outcome === "fails" ? [] : rows("new"));
+    expect(kv.data.get("unrelated")).toBe("kept");
   });
 });

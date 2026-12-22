@@ -33,8 +33,8 @@ export interface CachedListDeps<T> {
 
 const unreachable = (err: unknown) => err instanceof ApiError && (err.code === "network" || err.code === "timeout" || err.code === "server");
 
-// The sign-in that last wrote each saved copy, so a late refusal from an earlier one leaves a newer copy alone.
-const writtenBy = new Map<string, number>();
+// The sign-in whose write last reached the phone, per copy, once every write so far has settled. A late refusal leaves a newer copy alone.
+const onPhone = new Map<string, Promise<number>>();
 
 export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, message, now, signedIn = () => true }: CachedListDeps<T>) {
   let snapshot: ListSnapshot<T> = { phase: "loading", items: [], savedAt: null, error: null, hasMore: false, loadingMore: false };
@@ -48,6 +48,8 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
   let retirements = 0;
   /** Where the next page starts. shortcut: a row this version cannot read is not counted, so a page holding one reads as the last; count raw rows if a new server ever sends such rows. */
   let offset = 0;
+  // Overlapping reads can share one refused refresh: the copy is dealt with once.
+  let purged = false;
 
   const gone = () => retired || !signedIn();
   // Asked before every publish and every touch of the saved copy.
@@ -77,12 +79,20 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
       if (stale(mine)) return;
       offset = items.length;
       set({ phase: "ready", items, savedAt: null, error: null, hasMore: items.length >= pageSize });
-      writtenBy.set(key, era);
-      await kv.set(key, JSON.stringify({ at: now(), items }));
+      // Credited only once it is on the phone: a write that fails leaves the earlier copy there.
+      const before = onPhone.get(key) ?? Promise.resolve(0);
+      const write = kv.set(key, JSON.stringify({ at: now(), items }));
+      onPhone.set(key, write.then(() => era, () => before));
+      await write;
     } catch (err) {
       if (stale(mine)) {
         // A refused refresh ends the sign-in before its list hears of it. The copy still goes, unless a later sign-in has written it since.
-        if (err instanceof ApiError && err.code === "unauthorized" && !signedIn() && (writtenBy.get(key) ?? 0) <= era) await kv.delete(key).catch(() => undefined);
+        if (err instanceof ApiError && err.code === "unauthorized" && !signedIn() && !purged) {
+          purged = true;
+          let by = 0;
+          for (let seen: Promise<number> | undefined; seen !== onPhone.get(key); ) by = await (seen = onPhone.get(key))!;
+          if (by <= era) await kv.delete(key).catch(() => undefined);
+        }
         return;
       }
       if (!unreachable(err)) {
