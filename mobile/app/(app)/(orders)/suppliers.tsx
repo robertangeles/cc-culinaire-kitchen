@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { Linking, RefreshControl, ScrollView, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useSession } from "../../../src/runtime/appContext";
+import { session, useSession } from "../../../src/runtime/appContext";
 import { ListState } from "../../../src/orders/ListState";
 import { useList, useOrders } from "../../../src/orders/OrdersProvider";
 import { ApiError } from "../../../src/api/client";
@@ -28,7 +28,7 @@ const FIELDS = [
 ] as const;
 
 /** Online only: nothing typed here is kept on the phone or queued. */
-function AddSupplier({ onSaved }: { onSaved: () => void }) {
+function AddSupplier({ onSaved }: { /** The list is about to change: clear the search so the supplier is not filtered out. */ onSaved: () => void }) {
   const { api, suppliers } = useOrders();
   const [form, setForm] = useState<Record<string, string> | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -39,15 +39,26 @@ function AddSupplier({ onSaved }: { onSaved: () => void }) {
     setBusy(true);
     setError(null);
     const filled = Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+    // While signing out the screen is still up: read nothing more for the person leaving.
+    const reload = () => void (session.getSnapshot().busy || suppliers.refresh());
     try {
       await api.createSupplier(filled as unknown as NewSupplier);
       setForm(null);
       onSaved();
-      void suppliers.refresh();
+      reload();
     } catch (err) {
       const code = err instanceof ApiError ? err.code : null;
-      if (code === "conflict") void suppliers.refresh();
-      setError(code === "conflict" ? "A supplier with this name already exists." : code === "bad_request" ? "That wasn't accepted. Check the email address." : (err as Error).message);
+      if (code === "conflict") {
+        onSaved();
+        reload();
+      }
+      const lost = code === "network" || code === "timeout" || code === "server";
+      setError(
+        code === "conflict" ? "A supplier with this name already exists."
+        : code === "bad_request" ? "That wasn't accepted. Check the email address."
+        : lost ? "We couldn't confirm the save. The supplier may or may not be saved. Tap Save supplier to try again."
+        : (err as Error).message,
+      );
     } finally {
       setBusy(false);
     }
