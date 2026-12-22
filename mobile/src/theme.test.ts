@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { palettes, fontSize, size, type Palette } from "./theme";
+import { optionAPalettes } from "./themeOptionA";
 
 function luminance(hex: string): number {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
@@ -30,6 +31,29 @@ const pairs = (p: Palette): Array<[string, string, string]> => [
 describe.each(Object.entries(palettes))("%s theme contrast", (_name, palette) => {
   it.each(pairs(palette))("%s is at least 4.5:1", (_label, fg, bg) => {
     expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe.each(Object.entries(optionAPalettes))("Option A %s theme contrast", (_name, p) => {
+  it.each(pairs(p))("%s is at least 4.5:1", (_label, fg, bg) => {
+    expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+  });
+  it("keeps text on a danger fill and control boundaries readable", () => {
+    expect(contrast(p.onDanger, p.danger)).toBeGreaterThanOrEqual(4.5);
+    for (const bg of [p.bg, p.surface, p.field]) expect(contrast(p.borderStrong, bg)).toBeGreaterThanOrEqual(3);
+  });
+  it("meets 7:1 for primary text and 4.5:1 for the rest on bg, surface and field", () => {
+    for (const bg of [p.bg, p.surface, p.field]) {
+      expect(contrast(p.text, bg)).toBeGreaterThanOrEqual(7);
+      for (const fg of [p.textMuted, p.accentText, p.success, p.danger]) expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+  it("keeps the stock value bar visible on its divider track", () => {
+    expect(contrast(p.accentText, p.divider)).toBeGreaterThanOrEqual(3);
+  });
+  it("exposes action and actionPressed matching the button keys", () => {
+    expect(p.action).toBe(p.buttonFrom);
+    expect(p.actionPressed).toBe(p.buttonTo);
   });
 });
 
