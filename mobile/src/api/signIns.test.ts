@@ -111,6 +111,28 @@ describe("a refresh and a retry belong to the sign-in that made the request", ()
     },
   );
 
+  it.each([["success", rotated], ["refusal", () => json(401, {})]] as const)(
+    "a sign-in landing at any step after a refresh %s gets no retry and no expiry from the old request",
+    async (_, answer) => {
+      const late: string[] = [];
+      for (let steps = 0; steps < 20; steps++) {
+        let replaced = false;
+        const t = setup([json(401, {}), answer(), () => (replaced && late.push(`retry at step ${steps}`), json(200, 1))]);
+        t.onSessionExpired.mockImplementation(() => replaced && late.push(`expiry at step ${steps}`));
+        const rotate = t.signIns.rotate;
+        t.signIns.rotate = async (asked, tokens) => {
+          const written = await rotate(asked, tokens);
+          let step = Promise.resolve();
+          for (let i = 0; i < steps; i++) step = step.then(() => {});
+          void step.then(() => ((replaced = true), t.signIns.save(B)));
+          return written;
+        };
+        await t.client.request("GET", "/api/x").catch(() => undefined);
+      }
+      expect(late).toEqual([]);
+    },
+  );
+
   it("uses a token another request already rotated, without refreshing again", async () => {
     const slow = gate<Response>();
     const t = setup([() => slow.promise, json(401, {}), rotated(), json(200, 2), json(200, 1)]);

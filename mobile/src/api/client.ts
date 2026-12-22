@@ -274,7 +274,8 @@ export function createApiClient(opts: ApiClientOptions) {
         return tokens;
       } catch (err) {
         // Only a refusal ends the session. A dead network or a 5xx says nothing about the token.
-        if (err instanceof ApiError && err.code === "unauthorized" && (await tokenStore.rotate(signIn, null))) onSessionExpired?.();
+        const refused = err instanceof ApiError && err.code === "unauthorized" && (await tokenStore.rotate(signIn, null));
+        if (refused && tokenStore.signIn() === signIn) onSessionExpired?.(); // checked again: a sign-in can land during that await
         throw err;
       }
     };
@@ -314,6 +315,7 @@ export function createApiClient(opts: ApiClientOptions) {
     if (!current) throw new ApiError("unauthorized");
     // A late refresh answer, success or refusal, belongs to nobody once the sign-in is over.
     const fresh = current.accessToken !== tokens.accessToken ? current : await refresh(signIn, current.refreshToken).finally(stopIfOver);
+    stopIfOver(); // again after the last await, right before the retry
     return send<T>(mode, method, path, owned, fresh.accessToken);
   }
 
