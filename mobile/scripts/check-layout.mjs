@@ -92,29 +92,51 @@ async function check(width, height, scale, offline) {
       if (box.width && box.height) smallest = Math.min(smallest, box.width, box.height);
     }
   };
-  // Where the filter button and first result sit with the screen scrolled to the top, and the scroll the result needs.
+  // Where the filter button and first result sit with the screen scrolled to the top, the scroll the result needs, and
+  // which of its text cannot be seen after that scroll. Only the area and category lines may be cut short.
+  let need = 0;
+  const hidden = new Set();
   const settle = async (count) => {
     await page.waitForFunction((n) => document.querySelectorAll('[role=button][aria-label*="on hand"]').length === n, count);
     await measureControls();
-    return page.evaluate(() => {
+    const now = await page.evaluate(() => {
       let view = document.querySelector("input");
       while (!["auto", "scroll"].includes(getComputedStyle(view).overflowY)) view = view.parentElement;
       view.scrollTop = 0;
-      const row = document.querySelector('[role=button][aria-label*="on hand"]')?.getBoundingClientRect();
+      const row = document.querySelector('[role=button][aria-label*="on hand"]');
+      const box = row?.getBoundingClientRect();
       const filters = [...document.querySelectorAll("[role=button]")].find((e) => e.textContent.startsWith("Filters")).getBoundingClientRect();
-      return { at: `${filters.top},${row?.top},${row?.height}`, need: row ? Math.max(0, Math.ceil(row.bottom - view.getBoundingClientRect().bottom)) : 0 };
+      const need = box ? Math.max(0, Math.ceil(box.bottom - view.getBoundingClientRect().bottom)) : 0;
+      view.scrollTop = Math.min(need, 80);
+      const texts = row ? [...row.querySelectorAll("[dir]")] : [];
+      const hidden = ["Lime powder", "—"].filter((t) => row && !texts.some((e) => e.textContent === t));
+      for (const e of texts) {
+        const r = e.getBoundingClientRect();
+        const whole = ["Lime powder", "—", "+1"].includes(e.textContent); // name, quantity, count of other areas
+        // A hit test fails for text that is off screen, clipped by a parent or covered.
+        const seen = [[r.left + 1, r.top + 1], [r.right - 1, r.bottom - 1]].every(([x, y]) => e.contains(document.elementFromPoint(x, y)));
+        const cut = e.scrollWidth > e.clientWidth || e.scrollHeight > e.clientHeight;
+        if (whole ? cut || !seen || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : r.width >= 2 && !seen) hidden.push(e.textContent);
+      }
+      view.scrollTop = 0;
+      return { top: filters.top, row: box ? `${box.top},${box.height}` : "", need, hidden };
     });
+    need = Math.max(need, now.need);
+    if (now.need <= 80) now.hidden.forEach((t) => hidden.add(t));
+    return now;
   };
   await search.fill("powder");
   const first = await settle(1);
   const moved = [];
-  const compare = async (step) => {
-    const now = await settle(1);
+  // Runs while the step's state is still on screen. With the row filtered away, only the Filters button can be compared.
+  const compare = async (step, count) => {
+    const differs = (now) => now.top !== first.top || (count && now.row !== first.row);
+    const now = await settle(count);
     await page.waitForTimeout(500);
-    if (now.at !== first.at || (await settle(1)).at !== first.at) moved.push(step);
+    if (differs(now) || differs(await settle(count))) moved.push(step);
   };
   await search.fill("lime p");
-  await compare("new query");
+  await compare("new query", 1);
   for (const [label, reset, count] of [["Beverages", "All categories", 0], ["Used here", "Default", 1]]) {
     for (const [tab, expected] of [[label, count], [reset, 1]]) {
       await page.getByRole("button", { name: /^Filters/ }).click();
@@ -122,18 +144,22 @@ async function check(width, height, scale, offline) {
       await measureControls();
       await page.getByRole("button", { name: "Done", exact: true }).click();
       await page.getByRole("button", { name: "Done", exact: true }).waitFor({ state: "hidden" });
-      await settle(expected);
+      await compare(tab, expected);
     }
-    await compare(`${label} then ${reset}`);
   }
+  // A real catalogue miss offers controls that no other state shows.
+  await search.fill("no such item");
+  await page.getByRole("button", { name: /Ask for it/ }).waitFor();
+  await settle(0);
   await context.close();
   const faults = [
-    first.need > 80 && "first result needs more than 80 px of scroll",
+    need > 80 && "first result needs more than 80 px of scroll",
+    hidden.size && `first result text not fully visible: ${[...hidden].join(", ")}`,
     smallest < 44 && "a control is under 44 px",
     moved.length && `results jumped after: ${moved.join(", ")}`,
     errors.length && `page errors: ${errors.join("; ")}`,
   ].filter(Boolean);
-  console.log(`${faults.length ? "FAIL" : "PASS"} ${width}x${height} text ${scale * 100}% ${offline ? "offline" : "online"}: first result needs ${first.need} px (limit 80), smallest control ${Math.floor(smallest)} px${faults.length ? `. ${faults.join(". ")}` : ""}`);
+  console.log(`${faults.length ? "FAIL" : "PASS"} ${width}x${height} text ${scale * 100}% ${offline ? "offline" : "online"}: first result needs ${need} px (limit 80), smallest control ${Math.floor(smallest)} px${faults.length ? `. ${faults.join(". ")}` : ""}`);
   if (faults.length) process.exitCode = 1;
 }
 
