@@ -529,7 +529,7 @@ A delivery another phone already confirmed (`ALREADY_CONFIRMED`) or cancelled (`
 The Orders tab is the web's Purchasing page: the orders list, one order, a new order (and changing a draft), the approvals queue, credit notes, reorder suggestions and suppliers. It is shown to anyone who holds
 `purchasing:draft`, `purchasing:submit`, `purchasing:approve` or `purchasing:credit`; someone with `purchasing:receive` alone has Receive, the only orders the server lists for them.
 Inside it every button follows the key its route asks for (`orderRights`, `orderActions` in `orderView.ts`): New order, Change and Cancel `inventory:manage`, Submit and Email
-`purchasing:submit`, Approve and Reject `purchasing:approve`, Reorder and guides `purchasing:draft`, Receive `purchasing:receive`, credit notes `purchasing:credit`, Share as PDF `purchasing:submit`, Reorder suggestions `inventory:manage`, Suppliers `inventory:count`.
+`purchasing:submit`, Approve and Reject `purchasing:approve`, Reorder and guides `purchasing:draft`, Receive `purchasing:receive`, credit notes `purchasing:credit`, Share as PDF `purchasing:submit`, Reorder suggestions `inventory:manage`, Suppliers `inventory:count`, Add supplier `inventory:manage` with `inventory:count`.
 
 **Online for every write.** Nothing here goes to the outbox: a write waits for the server, says it needs a connection when there is none, and the order is read again after it. A write whose
 reply was lost counts as done only when the order shows it (`useOrder`). Lists are kept on the phone (`cachedList`: first page per filter, person and location), so they open with no signal with a banner
@@ -548,7 +548,7 @@ approval at all (the spending limit, an unpriced line) is the server's answer to
 
 **Reorder suggestions** are the server's list of items at or below par at this location, by preferred supplier (`GET /auto-po-suggestions`): on hand, par, what to order (whole packages where the item is bought in them) and its cost where sent. Each supplier with a known number has Call. Nothing is ordered from it, as on the web.
 
-**Suppliers** lists the organisation's active suppliers with their contact and terms; a number opens the dialler (`tel:` with only the digits, `+` and pauses; a phone that cannot call says so and gives the number). Both lists are kept on the phone (`cachedList`), so a supplier can be called with no signal.
+**Suppliers** lists the organisation's active suppliers with their contact and terms; a number opens the dialler (`tel:` with only the digits, `+` and pauses; a phone that cannot call says so and gives the number). Both lists are kept on the phone (`cachedList`), so a supplier can be called with no signal. **Add supplier** takes a name and optional contact name, phone and email (`POST /suppliers`, online only, blank fields left out). A name already taken says so and refreshes the list.
 
 **Share as PDF** (`orderPdf.ts`) downloads the server's PDF of the order, writes it to the app's cache (`purchase-orders/<order number>.pdf`) and opens the system share sheet (`expo-sharing`) on it. On iOS the file is deleted when the sheet closes. Android answers when its chooser closes, before the app picked (mail, Drive) has read the file, so there it is deleted before the next share and at every start (`app/_layout.tsx`). One PDF at most is ever left.
 
@@ -576,7 +576,7 @@ Differences from the web (`PurchaseOrderList.tsx`, `PurchaseOrderForm.tsx`, `App
 | Expected delivery is a date picker | A week of days to tap, then Later days | No date picker on the phone, no new dependency. |
 | PDF download | Share as PDF, through the system share sheet | A phone shares a file rather than downloading it. |
 | Suggestions: a table, offered to everyone on the page (the route refuses all but `inventory:manage`) | Cards by supplier, only to `inventory:manage`, with Call where the number is known | |
-| Suppliers: a table with add, change and delete | Read only, with Call | Suppliers are set up on the web. |
+| Suppliers: a table with add, change and delete | Add (name and contact only) and Call | Change, delete and terms are done on the web. |
 | Each line's order, unit, cost and line total always shown in a row | The same on a tablet; on a phone a row to tap open | A phone has no width for four fields. |
 | Guides editor, Spend thresholds tabs | Not on the phone | Guides can be used, not edited. |
 | Reorder (the server's `clonePO`) writes par less stock in each line's own unit, rounded up to whole units. A line whose unit cannot be converted keeps its last quantity, and the alert says which to check (`reorderCheckLine`) | The same server answer, opened as a draft to check and change before it is submitted; the check line is shown with the notice | Same behaviour. The bug that wrote 62.5 kg below par of an item bought in 12.5 kg bags as 62.5 bags is fixed on the server. |

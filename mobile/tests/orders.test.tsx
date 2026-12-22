@@ -777,6 +777,42 @@ describe("suppliers", () => {
     expect(button(/^Call Fresh Farms/)).toBeTruthy();
   });
 
+  describe("adding one", () => {
+    const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const fill = async () => {
+      render(<Suppliers />, ordersFor(admin));
+      fireEvent.click(await find("Add supplier"));
+      type("Supplier name", " Test Greens ");
+    };
+
+    it("is not offered without inventory:manage", async () => {
+      render(<Suppliers />, ordersFor(person(["inventory:count"])));
+      expect(await screen.findByText("Fresh Farms")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Add supplier" })).toBeNull();
+    });
+
+    it("sends the filled fields only, then shows the new list", async () => {
+      await fill();
+      type("Email (optional)", "   ");
+      type("Phone (optional)", "0000 000 000");
+      api.suppliers.mockResolvedValue([supplier({ supplierId: "s9", supplierName: "Test Greens" })]);
+      fireEvent.click(button("Save supplier"));
+      expect(await screen.findByText("Test Greens")).toBeTruthy();
+      expect(api.createSupplier).toHaveBeenCalledWith({ supplierName: "Test Greens", contactPhone: "0000 000 000" });
+      expect(screen.queryByLabelText("Supplier name")).toBeNull();
+    });
+
+    it("on a duplicate name says so, refreshes the list and keeps what was typed", async () => {
+      await fill();
+      api.createSupplier.mockRejectedValue(new ApiError("conflict"));
+      api.suppliers.mockResolvedValue([supplier({ supplierId: "s9", supplierName: "Test Greens" })]);
+      fireEvent.click(button("Save supplier"));
+      expect(await screen.findByText("A supplier with this name already exists.")).toBeTruthy();
+      expect(await screen.findByText("Test Greens")).toBeTruthy();
+      expect((screen.getByLabelText("Supplier name") as HTMLInputElement).value).toBe(" Test Greens ");
+    });
+  });
+
   it("searches a long list", async () => {
     api.suppliers.mockResolvedValue(Array.from({ length: 8 }, (_, i) => supplier({ supplierId: `s${i}`, supplierName: i === 3 ? "Dairy Co" : `Farm ${i}` })));
     render(<Suppliers />, ordersFor(admin));

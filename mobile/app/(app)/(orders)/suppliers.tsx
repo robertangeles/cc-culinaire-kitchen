@@ -5,6 +5,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useSession } from "../../../src/runtime/appContext";
 import { ListState } from "../../../src/orders/ListState";
 import { useList, useOrders } from "../../../src/orders/OrdersProvider";
+import { ApiError } from "../../../src/api/client";
+import type { NewSupplier } from "../../../src/orders/ordersApi";
 import { dialable, supplierFacts } from "../../../src/orders/orderView";
 import { Button } from "../../../src/ui/Button";
 import { Column } from "../../../src/ui/Column";
@@ -17,6 +19,51 @@ import { useColors } from "../../../src/ui/theme";
 
 /** More suppliers than this and the list gets a search, as the web's has. */
 const SEARCH_FROM = 6;
+
+const FIELDS = [
+  { key: "supplierName", label: "Supplier name", maxLength: 200 },
+  { key: "contactName", label: "Contact name (optional)", maxLength: 200 },
+  { key: "contactPhone", label: "Phone (optional)", maxLength: 50, keyboardType: "phone-pad" },
+  { key: "contactEmail", label: "Email (optional)", maxLength: 255, keyboardType: "email-address", autoCapitalize: "none", autoCorrect: false },
+] as const;
+
+/** Online only: nothing typed here is kept on the phone or queued. */
+function AddSupplier({ onSaved }: { onSaved: () => void }) {
+  const { api, suppliers } = useOrders();
+  const [form, setForm] = useState<Record<string, string> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (!form) return <Button label="Add supplier" onPress={() => { setForm({}); setError(null); }} />;
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const filled = Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+    try {
+      await api.createSupplier(filled as unknown as NewSupplier);
+      setForm(null);
+      onSaved();
+      void suppliers.refresh();
+    } catch (err) {
+      const code = err instanceof ApiError ? err.code : null;
+      if (code === "conflict") void suppliers.refresh();
+      setError(code === "conflict" ? "A supplier with this name already exists." : code === "bad_request" ? "That wasn't accepted. Check the email address." : (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View style={{ gap: space.md }}>
+      {FIELDS.map(({ key, ...field }) => (
+        <TextField key={key} {...field} value={form[key] ?? ""} onChangeText={(v) => setForm((f) => ({ ...f, [key]: v }))} editable={!busy} />
+      ))}
+      {error ? <Text variant="error" accessibilityLiveRegion="polite">{error}</Text> : null}
+      <Button label={busy ? "Saving…" : "Save supplier"} disabled={busy || !form.supplierName?.trim()} onPress={() => void save()} />
+      <Button kind="quiet" label="Cancel" disabled={busy} onPress={() => setForm(null)} />
+    </View>
+  );
+}
 
 /** The organisation's suppliers, with their contacts and terms; a number opens the dialler. Kept on the phone, so a supplier can be called with no signal. */
 export default function Suppliers() {
@@ -54,9 +101,10 @@ export default function Suppliers() {
           <ScreenHeader label={state.location.locationName} title="Suppliers" />
           {rights.suppliers ? (
             <>
+              {rights.create ? <AddSupplier onSaved={() => setQuery("")} /> : null}
               {snap.items.length > SEARCH_FROM ? <TextField label="Find a supplier" value={query} onChangeText={setQuery} placeholder="Search suppliers" autoCorrect={false} /> : null}
               {callFailed ? <Text variant="error" accessibilityLiveRegion="polite">{callFailed}</Text> : null}
-              <ListState list={suppliers} snap={snap} loading="Loading suppliers…" empty={{ title: "No suppliers yet", text: "Suppliers are added on the web, under Purchasing." }}>
+              <ListState list={suppliers} snap={snap} loading="Loading suppliers…" empty={{ title: "No suppliers yet", text: rights.create ? "Add the first one with Add supplier." : "Suppliers are added on the web, under Purchasing." }}>
                 {shown.length === 0 ? (
                   <Text variant="muted">No supplier matches.</Text>
                 ) : (
