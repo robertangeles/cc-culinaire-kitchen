@@ -86,7 +86,7 @@ export async function upsertExpiryRule(input: ExpiryRuleInput, actorUserId: numb
   if (!input.effectiveFrom) throw new ComplianceError("An effective-from date is required", 400);
   const jurisdiction = input.jurisdiction?.trim() || null;
 
-  return withRetryOnConflict(() => upsertExpiryRuleAttempt(documentType, jurisdiction, input, actorUserId));
+  return withRetryOnConflict("idx_document_expiry_rule_one_active", () => upsertExpiryRuleAttempt(documentType, jurisdiction, input, actorUserId));
 }
 
 async function upsertExpiryRuleAttempt(

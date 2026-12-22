@@ -97,20 +97,25 @@ test('statusFor: success only with no reasons, otherwise pending with the first 
 
 // Fake GitHub: the PR, the compare and one status POST. Any other route throws.
 const [BASE, HEAD, MOVED] = ['a', 'b', 'c'].map((x) => x.repeat(40));
-const ENV = { GITHUB_REPOSITORY: 'o/r', PR_NUMBER: '7', BASE_SHA: BASE, HEAD_SHA: HEAD };
+const ENV = { GITHUB_REPOSITORY: 'o/r', HEAD_OWNER: 'fork', HEAD_BRANCH: 'fix/a&b', HEAD_SHA: HEAD };
+const OPEN = { number: 7, head: { sha: HEAD }, base: { sha: BASE } };
 const compare = (files = [f('README.md')]) => ({ status: 'ahead', ahead_by: 1, total_commits: 1, merge_base_commit: { sha: BASE }, commits: [{ sha: HEAD }], files });
 
-function fakeGithub({ prs = [{ head: HEAD, base: BASE }], cmp = compare(), history = [], failOn, onCompare = () => {}, onPost = () => {} } = {}) {
+function fakeGithub({ prs = [{ head: HEAD, base: BASE }], cmp = compare(), history = [], open = [OPEN], failOn, onCompare = () => {}, onPost = () => {} } = {}) {
   const posts = [];
   const requests = [];
   let reads = 0;
   globalThis.fetch = async (url, init = {}) => {
-    const { pathname } = new URL(url);
+    const { pathname, searchParams } = new URL(url);
     requests.push(`${init.method ?? 'GET'} ${pathname}`);
     const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+    if (pathname === '/repos/o/r/pulls') {
+      assert.deepEqual(Object.fromEntries(searchParams), { state: 'open', base: 'main', head: 'fork:fix/a&b' });
+      return reply(open);
+    }
     if (pathname === '/repos/o/r/pulls/7') {
       const p = prs[Math.min(reads++, prs.length - 1)];
-      return reply({ head: { sha: p.head }, base: { sha: p.base } });
+      return reply({ state: p.state ?? 'open', head: { sha: p.head }, base: { sha: p.base, ref: p.ref ?? 'main' } });
     }
     if (pathname === `/repos/o/r/compare/${BASE}...${HEAD}`) {
       if (failOn === 'compare') return reply(null, 502);
@@ -137,6 +142,24 @@ test('main: one status to review/classify: success untriggered, pending triggere
   }
 });
 
+test('main: no PR-controlled filename reaches the runner log or the status description', async () => {
+  // A newline followed by "::" would start a workflow command on stdout.
+  const hostile = '.github/zz\n::error::zz';
+  const files = [
+    f(hostile, ['+token'], { status: 'weird', additions: 9, deletions: 9 }),
+    { filename: `auth/${hostile}`, previous_filename: hostile, status: 'copied' },
+    { filename: hostile, status: 'renamed' },
+  ];
+  console.log.mock.resetCalls();
+  const g = fakeGithub({ cmp: { ...compare(files), status: 'zz\n::error::zz' } });
+  await main(ENV);
+  const out = console.log.mock.calls.map((c) => c.arguments.join(' '));
+  assert.equal(g.posts[0].state, 'pending');
+  assert.ok(out.length > 1);
+  assert.doesNotMatch([...out, g.posts[0].description].join('|'), /zz|::/);
+  assert.equal(out.some((l) => l.includes('\n')), false);
+});
+
 test('main: a success names the published base and head, and no request touches a reviewer verdict', async () => {
   const g = fakeGithub();
   await main(ENV);
@@ -154,6 +177,17 @@ test('main: a stale head, a stale base or a head that moves mid-run posts nothin
   }
 });
 
+test('main: a PR closed or retargeted with unchanged SHAs, before or during the run, posts nothing', async () => {
+  const same = { head: HEAD, base: BASE };
+  for (const change of [{ state: 'closed' }, { ref: 'release/1' }]) {
+    for (const prs of [[{ ...same, ...change }], [same, { ...same, ...change }]]) {
+      const g = fakeGithub({ prs });
+      await main(ENV);
+      assert.deepEqual(g.posts, [], JSON.stringify(change));
+    }
+  }
+});
+
 test('main: a 502 on the compare or the post fails and leaves classify unwritten', async () => {
   for (const failOn of ['compare', 'post']) {
     const g = fakeGithub({ failOn });
@@ -162,10 +196,21 @@ test('main: a 502 on the compare or the post fails and leaves classify unwritten
   }
 });
 
-test('main: a missing or malformed SHA fails before any request', async () => {
+test('main: no open PR at that head, or two, posts nothing', async () => {
+  for (const open of [[], [{ ...OPEN, head: { sha: MOVED } }], [OPEN, { ...OPEN, number: 8 }]]) {
+    const g = fakeGithub({ open });
+    await main(ENV);
+    assert.deepEqual(g.posts, []);
+    assert.equal(g.requests.length, 1);
+  }
+});
+
+test('main: a missing or malformed head value fails before any request', async () => {
   const g = fakeGithub();
-  await assert.rejects(main({ ...ENV, BASE_SHA: 'main' }), /missing/);
-  await assert.rejects(main({ ...ENV, HEAD_SHA: undefined }), /missing/);
+  for (const bad of [{ HEAD_SHA: 'main' }, { HEAD_SHA: undefined }, { HEAD_BRANCH: '' }, { HEAD_OWNER: undefined }]) {
+    await assert.rejects(main({ ...ENV, ...bad }), /missing/);
+  }
+  assert.deepEqual(g.requests, []);
   assert.deepEqual(g.posts, []);
 });
 

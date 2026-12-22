@@ -19,6 +19,7 @@
 
 import pino from "pino";
 import { getCredentialValueWithFallback } from "./credentialService.js";
+import { failureMeta } from "../utils/safeFailureLog.js";
 
 const logger = pino({ name: "turnstileService" });
 
@@ -92,7 +93,7 @@ export async function verifyTurnstileToken(
       errorCodes: data["error-codes"] ?? [],
     };
   } catch (err) {
-    logger.error(err, "Turnstile verification request failed");
+    logger.error(failureMeta("turnstile_verify", err), "Turnstile verification request failed");
     return { success: false, errorCodes: ["network-error"] };
   }
 }

@@ -6,7 +6,8 @@ import { returnToScreen, routerMock, searchParams } from "../testing/mocks";
 import { SuggestionBlockSchema, SupplierSchema } from "@culinaire/shared/schemas/purchasing";
 import { ApiError } from "../src/api/client";
 import { COLUMN_WIDTH } from "../src/ui/Screen";
-import { admin, api, confirm, detail, discrepancy, main, memoryKv, order, ordersFor, person, resetApi } from "./ordersHarness";
+import { OrdersContextProvider } from "../src/orders/OrdersProvider";
+import { admin, api, confirm, flour, detail, discrepancy, main, memoryKv, order, ordersFor, person, resetApi } from "./ordersHarness";
 
 vi.mock("../src/runtime/appContext", async () => {
   const { sessionState } = await import("../testing/mocks");
@@ -140,6 +141,160 @@ describe("one order", () => {
     expect(screen.getByText("$17.50 per bag")).toBeTruthy();
     expect(screen.getByText("$35.00")).toBeTruthy();
     expect(cappedColumn(screen.getByText("Flour"))).toBe(true);
+  });
+
+  it("shows the order's own location stock and par under each line, with one read of that location", async () => {
+    render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    expect(api.items).toHaveBeenCalledTimes(1);
+    expect(api.items).toHaveBeenCalledWith("L1");
+  });
+
+  it("shows no stock when the order's location read fails, and leaves the order readable", async () => {
+    api.items.mockRejectedValue(offline());
+    render(<Order />, ordersFor(admin));
+    await screen.findByText("Flour");
+    await waitFor(() => expect(api.items).toHaveBeenCalledWith("L1"));
+    expect(screen.queryByText(/In stock|par 25/)).toBeNull();
+    expect(screen.getByText("$17.50 per bag")).toBeTruthy();
+  });
+
+  const venueB = { storeLocationId: "L2", locationName: "Venue B" };
+  const stockText = /In stock|par 25/;
+
+  it("drops the earlier figures when the order is read again and access is denied", async () => {
+    render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    api.detail.mockRejectedValue(new ApiError("forbidden"));
+    act(() => returnToScreen());
+    await waitFor(() => expect(screen.queryByText(stockText)).toBeNull());
+  });
+
+  it("shows no earlier figure on another order or venue whose items read fails", async () => {
+    const env = ordersFor(admin);
+    const view = render(<Order />, env);
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    // Venue B, items read fails: nothing from L1.
+    searchParams.current = { poId: "P2" };
+    api.detail.mockResolvedValue(detail({ poId: "P2", poNumber: "PO-101", ...venueB }));
+    api.items.mockRejectedValue(offline());
+    view.rerender(<Order />);
+    await screen.findByText("Order PO-101");
+    await waitFor(() => expect(api.items).toHaveBeenCalledWith("L2"));
+    expect(screen.queryByText(stockText)).toBeNull();
+    // Back at L1 on a third order, items still failing: the first L1 figure is not shown again.
+    searchParams.current = { poId: "P3" };
+    api.detail.mockResolvedValue(detail({ poId: "P3", poNumber: "PO-102" }));
+    view.rerender(<Order />);
+    await screen.findByText("Order PO-102");
+    await waitFor(() => expect(api.items).toHaveBeenCalledTimes(3));
+    expect(screen.queryByText(stockText)).toBeNull();
+  });
+
+  it("ignores an items answer that arrives after the order moved on", async () => {
+    let late: (items: unknown[]) => void = () => {};
+    api.items.mockImplementationOnce(() => new Promise((resolve) => (late = resolve as typeof late)));
+    const view = render(<Order />, ordersFor(admin));
+    await waitFor(() => expect(api.items).toHaveBeenCalledWith("L1"));
+    searchParams.current = { poId: "P2" };
+    api.detail.mockResolvedValue(detail({ poId: "P2", poNumber: "PO-101", ...venueB }));
+    api.items.mockRejectedValue(offline());
+    view.rerender(<Order />);
+    await screen.findByText("Order PO-101");
+    await act(async () => late([flour]));
+    expect(screen.queryByText(stockText)).toBeNull();
+  });
+
+  it("shows no figure on a rapid return to the first order while its new reads are pending and its items read fails", async () => {
+    const view = render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    const held: Array<(d: ReturnType<typeof detail>) => void> = [];
+    api.detail.mockImplementation(() => new Promise((resolve) => held.push(resolve as (typeof held)[number])));
+    api.items.mockRejectedValue(offline());
+    searchParams.current = { poId: "P2" };
+    view.rerender(<Order />);
+    searchParams.current = { poId: "P1" };
+    view.rerender(<Order />);
+    await waitFor(() => expect(held.length).toBeGreaterThanOrEqual(2));
+    // The answer to the last read of P1 arrives; its items read fails; the earlier P1 figure must not stand in.
+    await act(async () => held[held.length - 1]!(detail()));
+    await waitFor(() => expect(api.items).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(stockText)).toBeNull();
+  });
+
+  it("shows no earlier figure when the scope changes on a mounted same-order screen, until that scope's own detail and items reads succeed", async () => {
+    const first = ordersFor(admin);
+    const second = ordersFor(admin);
+    let current = first.ctx;
+    const view = render(<Order />, { wrapper: ({ children }) => <first.wrapper><OrdersContextProvider value={current}>{children}</OrdersContextProvider></first.wrapper> });
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    const held: Array<(d: ReturnType<typeof detail>) => void> = [];
+    api.detail.mockImplementation(() => new Promise((resolve) => held.push(resolve as (typeof held)[number])));
+    api.items.mockRejectedValue(offline());
+    const calls = api.items.mock.calls.length;
+    current = second.ctx;
+    view.rerender(<Order />);
+    // The new scope's detail read is pending: no figure, and no items read yet.
+    await waitFor(() => expect(held.length).toBe(1));
+    expect(screen.queryByText(stockText)).toBeNull();
+    expect(api.items).toHaveBeenCalledTimes(calls);
+    // Detail succeeds, the items read fails: still no figure.
+    await act(async () => held[0]!(detail()));
+    await waitFor(() => expect(api.items).toHaveBeenCalledTimes(calls + 1));
+    expect(screen.queryByText(stockText)).toBeNull();
+    // A successful items read in the new scope brings them back, true zero included.
+    api.detail.mockResolvedValue(detail());
+    api.items.mockResolvedValue([{ ...flour, currentQty: 0 }]);
+    act(() => returnToScreen());
+    expect(await screen.findByText("In stock 0 kg, par 25 kg")).toBeTruthy();
+  });
+
+  it("lets an older order read that answers late change nothing: a denial from the latest read stands", async () => {
+    render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    let older: (d: ReturnType<typeof detail>) => void = () => {};
+    api.detail.mockImplementationOnce(() => new Promise((resolve) => (older = resolve as typeof older)));
+    act(() => returnToScreen());
+    api.detail.mockRejectedValueOnce(new ApiError("forbidden"));
+    act(() => returnToScreen());
+    await waitFor(() => expect(screen.queryByText(stockText)).toBeNull());
+    const calls = api.items.mock.calls.length;
+    await act(async () => older(detail()));
+    expect(api.items).toHaveBeenCalledTimes(calls);
+    expect(screen.queryByText(stockText)).toBeNull();
+  });
+
+  it("lets an action from an earlier visit to this order take no request id: the current visit's denial stands", async () => {
+    const view = render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    let doneSubmit!: (v: unknown) => void;
+    api.submit.mockReturnValue(new Promise((r) => (doneSubmit = r)));
+    await press(button("Submit order"));
+    // Away to P2 and straight back to P1: the read for this visit is pending.
+    const held: Array<{ ok: (d: ReturnType<typeof detail>) => void; fail: (e: unknown) => void }> = [];
+    api.detail.mockImplementation(() => new Promise((ok, fail) => held.push({ ok: ok as (typeof held)[number]["ok"], fail })));
+    searchParams.current = { poId: "P2" };
+    view.rerender(<Order />);
+    searchParams.current = { poId: "P1" };
+    view.rerender(<Order />);
+    await waitFor(() => expect(held.length).toBe(2));
+    // The submit from the first visit finishes while the current read is pending. Its refresh is out of scope: it reads nothing.
+    await act(async () => doneSubmit({ poId: "P1", status: "SENT" }));
+    expect(held.length).toBe(2);
+    // The current read is denied: it takes effect and the figures go.
+    await act(async () => held[1]!.fail(new ApiError("forbidden")));
+    await waitFor(() => expect(screen.queryByText(stockText)).toBeNull());
+  });
+
+  it("brings the figures back when a refresh after a failed items read succeeds, and keeps a true zero", async () => {
+    api.items.mockRejectedValueOnce(offline());
+    render(<Order />, ordersFor(admin));
+    await screen.findByText("Flour");
+    await waitFor(() => expect(api.items).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(stockText)).toBeNull();
+    api.items.mockResolvedValue([{ ...flour, currentQty: 0 }]);
+    act(() => returnToScreen());
+    expect(await screen.findByText("In stock 0 kg, par 25 kg")).toBeTruthy();
   });
 
   it("shows no price and no total where the server sent none", async () => {

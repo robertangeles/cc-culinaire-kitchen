@@ -26,6 +26,7 @@ function getResend(): Resend | null {
 const FROM_EMAIL = process.env.RESEND_FROM_EMAIL ?? "noreply@culinaire.kitchen";
 import { CLIENT_URL, PORT } from "../utils/env.js";
 import { escapeStrings } from "../utils/escapeHtml.js";
+import { failureMeta } from "../utils/safeFailureLog.js";
 
 /**
  * Sends an email verification link to a newly registered user.
@@ -71,7 +72,7 @@ export async function sendVerificationEmail(
   });
 
   if (error) {
-    logger.error({ error }, "Failed to send verification email");
+    logger.error(failureMeta("send_verification", error), "Failed to send verification email");
   }
 }
 
@@ -107,7 +108,7 @@ export async function sendDirectEmail(
   });
 
   if (error) {
-    logger.error({ error, to }, "Failed to send direct email");
+    logger.error(failureMeta("send_direct_email", error), "Failed to send direct email");
     return { sent: false, error: error.message };
   }
 
@@ -158,7 +159,7 @@ export async function sendPasswordResetEmail(
   });
 
   if (error) {
-    logger.error({ error, email }, "Failed to send password reset email");
+    logger.error(failureMeta("send_password_reset_email", error), "Failed to send password reset email");
     return { sent: false, error: error.message };
   }
 
@@ -339,7 +340,7 @@ export async function sendRecipeEmail(
         heroImgTag = `<img src="cid:hero_image" alt="${recipeData.name}" style="width:100%;max-width:600px;border-radius:8px;margin-bottom:24px;" />`;
       }
     } catch (err) {
-      logger.warn({ err, imageUrl }, "Failed to attach hero image to recipe email");
+      logger.warn(failureMeta("attach_recipe_image", err), "Failed to attach hero image to recipe email");
     }
   }
 
@@ -423,11 +424,11 @@ export async function sendRecipeEmail(
   });
 
   if (error) {
-    logger.error({ error, to }, "Failed to send recipe email");
+    logger.error(failureMeta("send_recipe_email", error), "Failed to send recipe email");
     return { sent: false, error: error.message };
   }
 
-  logger.info({ to, recipeName: recipeData.name }, "Recipe email sent");
+  logger.info({ operation: "send_recipe_email" }, "Recipe email sent");
   return { sent: true };
 }
 
@@ -477,10 +478,10 @@ export async function sendPurchaseOrderEmail(
   });
 
   if (error) {
-    logger.error({ error, to, poNumber: po.poNumber }, "Failed to send purchase order email");
+    logger.error(failureMeta("send_purchase_order_email", error), "Failed to send purchase order email");
     return { sent: false, error: error.message };
   }
 
-  logger.info({ to, poNumber: po.poNumber }, "Purchase order email sent");
+  logger.info({ operation: "send_purchase_order_email" }, "Purchase order email sent");
   return { sent: true };
 }

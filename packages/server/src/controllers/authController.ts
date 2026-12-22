@@ -35,6 +35,8 @@ import { linkGuestConversations } from "../services/guestService.js";
 import { verifyTurnstileToken } from "../services/turnstileService.js";
 import { getCredentialValueWithFallback } from "../services/credentialService.js";
 import { removeSignedOutDeviceTokens } from "../services/pushDeviceService.js";
+import { failureMeta } from "../utils/safeFailureLog.js";
+import { databaseLogFields } from "../db/databaseError.js";
 
 const logger = pino({ name: "authController" });
 
@@ -84,10 +86,7 @@ async function enforceTurnstileForWeb(
 
   const result = await verifyTurnstileToken(token, req.ip);
   if (!result.success) {
-    logger.warn(
-      { errorCodes: result.errorCodes, ip: req.ip },
-      "Turnstile verification failed",
-    );
+    logger.warn({ operation: "turnstile_verify" }, "Turnstile verification failed");
     res.status(400).json({ error: "Security check failed. Please try again." });
     return false;
   }
@@ -197,14 +196,14 @@ export async function handleRegister(
     if (guestToken) {
       try {
         await linkGuestConversations(guestToken, userId);
-        logger.info({ userId, guestToken }, "Guest conversations linked to new user");
+        logger.info({ operation: "link_guest" }, "Guest conversations linked to new user");
       } catch (err) {
-        logger.warn(err, "Failed to link guest conversations (non-fatal)");
+        logger.warn({ ...failureMeta("link_guest", err), ...databaseLogFields(err) }, "Failed to link guest conversations (non-fatal)");
       }
     }
 
     const autoVerified = !process.env.RESEND_API_KEY;
-    logger.info({ userId, email, autoVerified }, "User registered");
+    logger.info({ operation: "register", autoVerified }, "User registered");
     res.status(201).json({
       message: autoVerified
         ? "Registration successful. You can now log in."
@@ -217,10 +216,8 @@ export async function handleRegister(
       res.status(409).json({ error: "An account with this email already exists." });
       return;
     }
-    logger.error(err, "Registration failed");
-    const message =
-      err instanceof Error ? err.message : "An unexpected error occurred";
-    res.status(500).json({ error: `Registration failed: ${message}` });
+    logger.error({ ...failureMeta("register", err), ...databaseLogFields(err) }, "Registration failed");
+    res.status(500).json({ error: "Registration failed. Please try again." });
   }
 }
 
@@ -279,7 +276,7 @@ export async function handleLogin(
           return;
       }
     }
-    logger.error(err, "Login error");
+    logger.error(failureMeta("login", err), "Login error");
     next(err);
   }
 }
@@ -597,7 +594,7 @@ export async function handleGoogleIdToken(
           return;
       }
     }
-    logger.error(err, "Google ID token sign-in failed");
+    logger.error(failureMeta("google_id_token", err), "Google ID token sign-in failed");
     next(err);
   }
 }
@@ -631,7 +628,7 @@ export async function handleGoogleCallback(
         : "/chat/new";
     res.redirect(`${CLIENT_URL}${landing}`);
   } catch (err) {
-    logger.error(err, "Google OAuth callback failed");
+    logger.error(failureMeta("google_callback", err), "Google OAuth callback failed");
     res.redirect(`${CLIENT_URL}/login?error=oauth_failed`);
   }
 }

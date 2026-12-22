@@ -28,6 +28,7 @@ import type {
 } from "./compliancePdfService.js";
 import { NUDGE_ELIGIBLE_AFTER_HOURS } from "@culinaire/shared";
 import { ComplianceError } from "./complianceErrors.js";
+import { isUniqueViolation } from "../db/databaseError.js";
 import { notifyAndPush } from "./pushDispatcher.js";
 
 /** Name the daily expiry-scan job writes to via `runIfClaimed` — read here as the admin heartbeat. */
@@ -285,7 +286,7 @@ export async function createDocument(orgId: number, input: CreateDocumentInput) 
   } catch (err) {
     // idx_compliance_document_unique = unique(userId, documentType, documentNumber).
     // 23505 = unique_violation — give the sentence instead of a raw 500.
-    if (input.documentNumber && (err as { code?: string })?.code === "23505") {
+    if (input.documentNumber && isUniqueViolation(err, "idx_compliance_document_unique")) {
       throw new ComplianceError(
         `You've already uploaded a ${documentType} with this document number`,
         409,
@@ -385,7 +386,7 @@ export async function updateDocument(
     // idx_compliance_document_unique = unique(userId, documentType, documentNumber),
     // same constraint createDocument guards below — an edit can collide with
     // it exactly like a fresh upload can.
-    if (input.documentNumber && (err as { code?: string })?.code === "23505") {
+    if (input.documentNumber && isUniqueViolation(err, "idx_compliance_document_unique")) {
       throw new ComplianceError(
         `You've already uploaded a ${doc.documentType} with this document number`,
         409,

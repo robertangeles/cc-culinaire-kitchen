@@ -151,7 +151,7 @@ describe("handleUpdateSupplier", () => {
   });
 
   it("returns 409 for duplicate-key postgres error", async () => {
-    const pgErr = Object.assign(new Error("duplicate key"), { code: "23505" });
+    const pgErr = Object.assign(new Error("duplicate key"), { code: "23505", constraint_name: "idx_supplier_org_name" });
     vi.mocked(updateSupplier).mockRejectedValue(pgErr);
 
     const req = mockReq({ body: { supplierName: "Dup Name" }, params: { id: "sup-2" } });
@@ -162,5 +162,18 @@ describe("handleUpdateSupplier", () => {
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({ error: "A supplier with this name already exists" });
+  });
+
+  it.each([handleCreateSupplier, handleUpdateSupplier])("does not report a location-link collision as a duplicate name (%o)", async (handle) => {
+    const dbErr = Object.assign(new Error("duplicate key"), { code: "23505", constraint_name: "idx_supplier_location_unique" });
+    vi.mocked(createSupplier).mockRejectedValue(dbErr);
+    vi.mocked(updateSupplier).mockRejectedValue(dbErr);
+    const res = mockRes();
+    const next = vi.fn() as unknown as NextFunction;
+
+    await handle(mockReq({ body: { supplierName: "ACME" }, params: { id: "sup-3" } }), res, next);
+
+    expect(next).toHaveBeenCalledWith(dbErr);
+    expect(res.status).not.toHaveBeenCalled();
   });
 });

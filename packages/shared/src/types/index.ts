@@ -42,6 +42,7 @@ export type ChatResponse = z.infer<typeof ChatResponseSchema>;
 export interface HealthResponse {
   status: "ok";
   timestamp: string;
+  commit: string;
 }
 
 // ─── Purchasing: order guides (P1) ────────────────────────────────

@@ -22,7 +22,7 @@ class MockWorker extends EventEmitter {
 }
 
 let lastWorker: MockWorker | undefined;
-const WorkerMock = vi.fn(() => {
+const WorkerMock = vi.fn(function () {
   lastWorker = new MockWorker();
   return lastWorker;
 });

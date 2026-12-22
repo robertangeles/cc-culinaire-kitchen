@@ -20,6 +20,7 @@ import {
   deleteAlias,
 } from "../services/ingredientAliasService.js";
 import { getIngredient } from "../services/ingredientService.js";
+import { isUniqueViolation } from "../db/databaseError.js";
 
 const MatchBulkSchema = z.object({
   /** Up to 100 ingredient names to match against the Catalog. */
@@ -99,7 +100,7 @@ export async function handleCreateAlias(
     const row = await createAlias(orgId, ingredientId, parsed.data.aliasText, req.user!.sub);
     res.status(201).json(row);
   } catch (err: unknown) {
-    if ((err as { code?: string }).code === "23505") {
+    if (isUniqueViolation(err, "idx_ingredient_alias_org_text")) {
       res.status(409).json({ error: "An alias with this text already exists in your organisation" });
       return;
     }

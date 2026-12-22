@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { ApiError } from "../src/api/client";
@@ -39,7 +39,7 @@ const main = { storeLocationId: "L1", organisationId: 1, locationName: "Main Kit
 const row = (id: string, type: string, payload: Record<string, unknown> = {}) => ({ notificationId: id, type, payload, relatedEntityType: "purchase_order", relatedEntityId: PO, createdAt: new Date(Date.now() - 5 * 60_000).toISOString() });
 
 let server: { rows: ReturnType<typeof row>[]; count: number; down: boolean };
-let markRead: ReturnType<typeof vi.fn>;
+let markRead: Mock<(notificationId: string) => Promise<void>>;
 let outbox: ReturnType<typeof createOutbox>;
 
 beforeEach(() => {

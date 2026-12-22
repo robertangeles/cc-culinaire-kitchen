@@ -58,9 +58,9 @@ vi.mock("../db/schema.js", () => ({
 const r = vi.hoisted(() => ({ mockSend: vi.fn() }));
 const { mockSend } = r;
 vi.mock("resend", () => ({
-  Resend: vi.fn().mockImplementation(() => ({
-    emails: { send: r.mockSend },
-  })),
+  Resend: vi.fn().mockImplementation(function () {
+    return { emails: { send: r.mockSend } };
+  }),
 }));
 
 import {

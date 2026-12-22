@@ -1,13 +1,13 @@
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { fontFamily, space } from "../theme";
 import { Text } from "./Text";
 import { useColors } from "./theme";
 
 /** The first app's two-way pill (Sign in | Register): the chosen side is solid ink. Each side is a tab for a screen reader. */
-export function Segmented<T extends string>({ options, value, onChange, stacked = false }: { options: { value: T; label: string }[]; value: T; onChange: (next: T) => void; stacked?: boolean }) {
+export function Segmented<T extends string>({ options, value, onChange, stacked = false, scroll = false }: { options: { value: T; label: string }[]; value: T; onChange: (next: T) => void; stacked?: boolean; scroll?: boolean }) {
   const c = useColors();
-  return (
-    <View accessibilityRole="tablist" style={[styles.pill, stacked && styles.stack, { backgroundColor: c.field, borderColor: c.border }]}>
+  const pill = (
+    <View accessibilityRole="tablist" style={[styles.pill, stacked && styles.stack, scroll && styles.scrollPill, { backgroundColor: c.field, borderColor: c.border }]}>
       {options.map((o) => {
         const selected = o.value === value;
         return (
@@ -18,6 +18,8 @@ export function Segmented<T extends string>({ options, value, onChange, stacked 
       })}
     </View>
   );
+  // Many choices: one swipeable row, so the list of choices never pushes the content below it off screen.
+  return scroll ? <ScrollView horizontal showsHorizontalScrollIndicator keyboardShouldPersistTaps="handled">{pill}</ScrollView> : pill;
 }
 
 const styles = StyleSheet.create({
@@ -25,5 +27,6 @@ const styles = StyleSheet.create({
   item: { minHeight: 44, paddingHorizontal: space.xl, borderRadius: 999, alignItems: "center", justifyContent: "center" },
   // Three or more choices: one per row, full width up to a cap, so no label runs off a 320 px screen or wraps at large text.
   stack: { flexDirection: "column", alignSelf: "center", maxWidth: 480, width: "100%", borderRadius: 24 },
+  scrollPill: { alignSelf: "flex-start" },
   stackItem: { paddingHorizontal: space.lg, paddingVertical: space.sm },
 });
