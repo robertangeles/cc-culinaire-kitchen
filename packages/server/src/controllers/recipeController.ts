@@ -705,7 +705,7 @@ export async function handleEmailRecipe(
     );
 
     if (!result.sent) {
-      logger.error({ recipeId: id, reason: result.error }, "handleEmailRecipe: email not sent");
+      logger.error(failureMeta("send_recipe_email", result.error), "handleEmailRecipe: email not sent");
       res.status(502).json({ error: "The email could not be sent. Please try again later.", code: "EMAIL_FAILED" });
       return;
     }
