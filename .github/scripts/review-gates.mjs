@@ -1,7 +1,7 @@
 // Review gates: posts one ADVISORY status, review/classify, on the exact head SHA of a pull
 // request. success "no trigger" only when the evidence is complete and EVERY changed file is
-// safe. Anything else is pending with the first reason. Runs from the base branch
-// (pull_request_target) so a PR cannot edit the rules that judge it. Never checks out PR code.
+// safe. Anything else is pending with the first reason. Runs from main
+// (workflow_run) so a PR cannot edit the rules that judge it. Never checks out PR code.
 //
 // QA and Security own review/qa and review/security. This script never reads or writes them.
 // Security reads review/classify and the file list, then posts its own verdict. review/classify
@@ -135,9 +135,16 @@ async function gh(path, init = {}) {
 }
 
 export async function main(env = process.env) {
-  const { GITHUB_REPOSITORY: repo, PR_NUMBER: pr, BASE_SHA: base, HEAD_SHA: head } = env;
+  const { GITHUB_REPOSITORY: repo, HEAD_OWNER: owner, HEAD_BRANCH: branch, HEAD_SHA: head } = env;
   const sha = /^[0-9a-f]{40}$/;
-  if (!repo || !pr || !sha.test(base ?? '') || !sha.test(head ?? '')) throw new Error('missing repo, PR number, base SHA or head SHA');
+  if (!repo || !owner || !branch || !sha.test(head ?? '')) throw new Error('missing repo, head owner, head branch or head SHA');
+
+  // The workflow_run payload names no PR for forks, so look it up by head branch.
+  const open = await gh(`/repos/${repo}/pulls?state=open&base=main&head=${encodeURIComponent(`${owner}:${branch}`)}`);
+  const found = open.filter((p) => p.head.sha === head);
+  if (found.length !== 1) return console.log(`${found.length} open PRs into main at head ${head}: posting nothing`);
+  const [{ number: pr, base: { sha: base } }] = found;
+  if (!sha.test(base ?? '')) throw new Error('PR has no base SHA');
 
   // A stale head or base posts nothing: the newer event has its own run.
   const current = async () => {
