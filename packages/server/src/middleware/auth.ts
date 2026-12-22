@@ -8,6 +8,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { verifyAccessToken, type TokenPayload } from "../services/authService.js";
 import { log } from "../services/auditService.js";
+import { needsScopedCheck, withCurrentAuthority } from "../services/scopedAuthority.js";
 
 /** Extends Express Request with the decoded token payload. */
 declare global {
@@ -44,12 +45,23 @@ export function authenticate(req: Request, res: Response, next: NextFunction) {
     return;
   }
 
+  let claims: TokenPayload;
   try {
-    req.user = verifyAccessToken(token);
-    next();
+    claims = verifyAccessToken(token);
   } catch {
     res.status(401).json({ error: "Invalid or expired token.", code: "UNAUTHENTICATED" });
+    return;
   }
+
+  if (!needsScopedCheck(claims)) {
+    req.user = claims;
+    next();
+    return;
+  }
+  return withCurrentAuthority(claims.sub, claims).then((current) => {
+    req.user = current;
+    next();
+  }, next);
 }
 
 /**

@@ -11,6 +11,8 @@ import type { Server } from "node:http";
 
 // A bearer token here is just the payload as JSON; the real signature check is covered by the auth suites.
 vi.mock("../services/authService.js", async (orig) => ({ ...(await orig<object>()), verifyAccessToken: (token: string) => JSON.parse(token) }));
+// The token's roles stand as current rows: the database re-read is covered by scopedAuthority.integration.test.ts.
+vi.mock("../services/scopedAuthority.js", () => ({ needsScopedCheck: () => false, withCurrentAuthority: async (_id: number, claims: object) => claims }));
 vi.mock("../services/locationContextService.js", async (orig) => ({ ...(await orig<object>()), assertLocationAccess: vi.fn() }));
 vi.mock("../services/menuAccess.js", async (orig) => ({
   ...(await orig<object>()),

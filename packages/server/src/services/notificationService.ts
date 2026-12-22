@@ -15,6 +15,7 @@ import {
   permission,
   userRole,
   userOrganisation,
+  role,
 } from "../db/schema.js";
 import type { NotificationType } from "@culinaire/shared/schemas/push";
 import { sendDirectEmail } from "./emailService.js";
@@ -235,6 +236,25 @@ async function getUsersWithPermission(
   });
 }
 
+/** Active platform Administrators whose operating (earliest) organisation is this one. */
+async function getPOApprovers(orgId: number): Promise<Array<{ userId: number; userEmail: string; userName: string }>> {
+  const rows = await db
+    .select({ userId: user.userId, userEmail: user.userEmail, userName: user.userName })
+    .from(user)
+    .innerJoin(userOrganisation, eq(user.userId, userOrganisation.userId))
+    .innerJoin(userRole, eq(user.userId, userRole.userId))
+    .innerJoin(role, eq(role.roleId, userRole.roleId))
+    .where(
+      and(
+        eq(userOrganisation.organisationId, orgId),
+        eq(role.roleName, "Administrator"),
+        eq(user.userStatus, "active"),
+        sql`${userOrganisation.userOrganisationId} = (SELECT min(uo.user_organisation_id) FROM user_organisation uo WHERE uo.user_id = ${userOrganisation.userId})`,
+      ),
+    );
+  return [...new Map(rows.map((r) => [r.userId, r])).values()];
+}
+
 /**
  * Notify all HQ admins (users with purchasing:approve) of a pending PO.
  * Creates both in-app and email notifications for each admin.
@@ -261,7 +281,9 @@ export async function notifyHQAdmins(
   recipientPermission: string = "purchasing:approve",
   tx: DbOrTx = db,
 ) {
-  const admins = await getUsersWithPermission(orgId, recipientPermission);
+  // An approval request goes only to people who can decide it (CK-ORG-01).
+  const admins =
+    type === "APPROVAL_REQUIRED" ? await getPOApprovers(orgId) : await getUsersWithPermission(orgId, recipientPermission);
 
   logger.info(
     { orgId, adminCount: admins.length, type },

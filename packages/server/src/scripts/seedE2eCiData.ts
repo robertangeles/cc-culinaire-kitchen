@@ -74,7 +74,7 @@ export async function seedE2eCiData(email: string, password: string, totpSecret:
       .onConflictDoUpdate({ target: siteSetting.settingKey, set: { settingValue: "true", updatedDttm: new Date() } });
   }
 
-  // Also grants Operations Admin and adds the user as an organisation admin.
+  // Adds the user as an organisation admin. The Administrator role above covers the action permissions.
   const org = await createOrganisation(userId, { name: "E2E Kitchen" });
   const location = await createStoreLocation(org.organisationId, { locationName: "E2E HQ", classification: "hq" }, userId);
   await assignStaffToLocation(location.storeLocationId, userId, userId);
@@ -87,7 +87,7 @@ export async function seedE2eCiData(email: string, password: string, totpSecret:
 }
 
 /**
- * The phone E2E's user: the main E2E user's twin (MFA, Administrator + Operations Admin) in an organisation and location
+ * The phone E2E's user: the main E2E user's twin (MFA, Administrator) in an organisation and location
  * of its own. Not the main organisation: a second approver there would stop the main user approving their own purchase
  * orders (`hasOtherApprover`), which the purchasing spec relies on.
  */

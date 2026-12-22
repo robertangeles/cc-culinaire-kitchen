@@ -9,6 +9,7 @@
 import { eq, and, desc, count } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { AppError } from "../utils/appError.js";
+import { getLocationInOrg } from "./locationContextService.js";
 import {
   pendingCatalogRequest,
   ingredient,
@@ -130,7 +131,7 @@ export async function approveRequest(
       ),
     );
 
-  if (!request) throw new Error("Request not found");
+  if (!request || !(await getLocationInOrg(request.storeLocationId, organisationId))) throw new Error("Request not found");
   if (request.status !== "PENDING") throw new Error("Request already reviewed");
 
   // Create the ingredient in the master catalogue
@@ -186,7 +187,7 @@ export async function rejectRequest(
       ),
     );
 
-  if (!request) throw new Error("Request not found");
+  if (!request || !(await getLocationInOrg(request.storeLocationId, organisationId))) throw new Error("Request not found");
   if (request.status !== "PENDING") throw new Error("Request already reviewed");
 
   const [updated] = await db
