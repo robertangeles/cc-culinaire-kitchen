@@ -2,7 +2,7 @@
  * @module errorHandler
  *
  * Express error-handling middleware. Every unhandled error that reaches this
- * layer is logged via pino and mapped to an appropriate HTTP status code:
+ * layer is logged via pino (allowlisted fields only) and mapped to an appropriate HTTP status code:
  *
  * - **ZodError** (validation failure) -> 400 with flattened error details.
  * - **AppError** -> its own status, body `{ error, code }`.
@@ -21,13 +21,15 @@ import { pino } from "pino";
 import { ZodError } from "zod";
 import { IncompatibleUnitsError } from "@culinaire/shared";
 import { AppError } from "../utils/appError.js";
+import { failureMeta } from "../utils/safeFailureLog.js";
+import { databaseLogFields } from "../db/databaseError.js";
 
 const log = pino({ transport: { target: "pino-pretty" } });
 
 /**
  * Central Express error-handling middleware.
  *
- * Logs every error with pino, then responds with a JSON body of the form
+ * Logs allowlisted fields of every error with pino, then responds with a JSON body of the form
  * `{ error: string, details?: object }` and the appropriate HTTP status:
  *
  * | Condition                        | Status | Response `error` value                                  |
@@ -53,7 +55,8 @@ export function errorHandler(
   res: Response,
   _next: NextFunction
 ): void {
-  log.error(err, "Unhandled error");
+  // Allowlisted fields only: an error object can carry SQL, bound values and provider text.
+  log.error({ ...failureMeta("request", err), ...databaseLogFields(err) }, "Unhandled error");
 
   if (res.headersSent) return;
 

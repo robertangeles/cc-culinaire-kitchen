@@ -30,7 +30,7 @@
     "cookie-parser": "^1.4.7",
     "cors": "^2",
     "dotenv": "^16",
-    "drizzle-orm": "^0.38",
+    "drizzle-orm": "^0.45",
     "express": "^5",
     "express-rate-limit": "^7",
     "google-auth-library": "^10.6.2",

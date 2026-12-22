@@ -153,8 +153,8 @@ describe("handleRegister", () => {
     expect(res.status).toHaveBeenCalledWith(409);
   });
 
-  it("returns specific error message for unexpected errors", async () => {
-    const err = new Error("DB_DOWN");
+  it("returns a generic message for unexpected errors", async () => {
+    const err = new Error("Failed query: insert params: MARK_291_bound", { cause: new Error("MARK_291_cause") });
     vi.mocked(registerUser).mockRejectedValue(err);
 
     const req = mockReq({
@@ -167,7 +167,7 @@ describe("handleRegister", () => {
 
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({
-      error: "Registration failed: DB_DOWN",
+      error: "Registration failed. Please try again.",
     });
   });
 

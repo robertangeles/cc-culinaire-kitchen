@@ -43,6 +43,7 @@ import {
   IngredientError,
 } from "../services/ingredientService.js";
 import { invalidateConversionCache } from "../services/unitConversionService.js";
+import { databaseFields } from "../db/databaseError.js";
 
 const logger = pino({ name: "ingredientController" });
 
@@ -579,7 +580,9 @@ export async function handleCreateSupplier(
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
-    if ((err as { code?: string }).code === "23505") {
+    // The location links are written here too: only the name index means a duplicate name.
+    const { code, constraint_name } = databaseFields(err);
+    if (code === "23505" && constraint_name === "idx_supplier_org_name") {
       res.status(409).json({ error: "A supplier with this name already exists" });
       return;
     }
@@ -627,7 +630,9 @@ export async function handleUpdateSupplier(
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
-    if ((err as { code?: string }).code === "23505") {
+    // The location links are written here too: only the name index means a duplicate name.
+    const { code, constraint_name } = databaseFields(err);
+    if (code === "23505" && constraint_name === "idx_supplier_org_name") {
       res.status(409).json({ error: "A supplier with this name already exists" });
       return;
     }
