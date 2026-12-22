@@ -358,7 +358,7 @@ export async function getUserWithRolesAndPermissions(
     subscriptionStatus: row.subscriptionStatus,
     subscriptionTier: row.subscriptionTier,
     userStatus: row.userStatus,
-    roles: current.roles,
+    roles: roleNames,
     permissions: current.permissions,
   };
 }

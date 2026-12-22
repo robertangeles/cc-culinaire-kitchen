@@ -15,10 +15,15 @@ const SCOPED_KEYS = new Map<string, string | null>([
 
 type Claims = { roles: string[]; permissions: string[] };
 
-export const needsScopedCheck = (claims: Claims): boolean =>
-  claims.roles.includes("Administrator") || claims.permissions.some((key) => SCOPED_KEYS.has(key));
+export const isScopedKey = (key: string): boolean => SCOPED_KEYS.has(key);
 
-/** The claims with every scoped key, and the Administrator role, that current rows do not support removed. */
+export const needsScopedCheck = (claims: Claims): boolean =>
+  claims.roles.includes("Administrator") || claims.permissions.some(isScopedKey);
+
+/**
+ * The claims with every unsupported scoped key removed. A token naming an Administrator role that has gone is marked,
+ * so its bypass stops at the scoped keys. Platform routes are outside CK-ORG-01 and keep their token behaviour.
+ */
 export async function withCurrentAuthority<T extends Claims>(userId: number, claims: T): Promise<T> {
   if (!needsScopedCheck(claims)) return claims;
   const rows = await db
@@ -32,10 +37,10 @@ export async function withCurrentAuthority<T extends Claims>(userId: number, cla
   const active = rows.filter((r) => r.status === "active");
   const administrator = active.some((r) => r.roleName === "Administrator");
   const supported = (key: string) =>
-    !SCOPED_KEYS.has(key) || administrator || active.some((r) => r.key === key && r.roleName === SCOPED_KEYS.get(key));
+    !isScopedKey(key) || administrator || active.some((r) => r.key === key && r.roleName === SCOPED_KEYS.get(key));
   return {
     ...claims,
-    roles: claims.roles.filter((name) => name !== "Administrator" || administrator),
+    ...(claims.roles.includes("Administrator") && !administrator && { staleAdministrator: true }),
     permissions: claims.permissions.filter(supported),
   };
 }

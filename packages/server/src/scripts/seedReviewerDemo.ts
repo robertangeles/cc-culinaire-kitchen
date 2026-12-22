@@ -112,7 +112,7 @@ export async function seedReviewerDemo(firstAccount: DemoAccount, secondAccount:
   const secondUserId = await findOrMakeUser("Demo Cook", secondAccount);
 
   // A kitchen that lost one account (the reviewer deleted it) is found through the other. Creating one makes the reviewer its
-  // admin with the Operations Admin role: they can count, and nothing needs approving by anyone else.
+  // admin, and the Operations Admin role below lets them count. It gives no purchase or stock approval (CK-ORG-01).
   const org = (await getUserOrganisation(userId)) ?? (await getUserOrganisation(secondUserId)) ?? (await createOrganisation(userId, { name: DEMO_ORGANISATION }));
   const organisationId = org.organisationId;
   // Both are admins: account deletion refuses the only admin of a kitchen that has other members.
