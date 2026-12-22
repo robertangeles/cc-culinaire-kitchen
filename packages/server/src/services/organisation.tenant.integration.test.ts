@@ -19,6 +19,17 @@ import {
   handleRemoveMember,
   handleOrganisationLogoUpload,
 } from "../controllers/organisationController.js";
+import { getMembership } from "./organisationService.js";
+import { getUserLocationContext } from "./locationContextService.js";
+import { createStoreLocation } from "./storeLocationService.js";
+import * as s from "../db/schema.js";
+import { handleGetMyOrganisation } from "../controllers/organisationController.js";
+import {
+  handleGetStoreLocation,
+  handleJoinStoreLocation,
+  handleSwitchLocation,
+  handleUpdateModulePreference,
+} from "../controllers/storeLocationController.js";
 
 /**
  * Real-database tenant-isolation canary for the Operations Admin role.
@@ -361,5 +372,111 @@ describe.skipIf(!RUN)("Operations Admin — grant is revoked, not just orphaned 
     expect(getStatus()).toBeNull();
 
     expect(await holdsOperationsAdmin(userG)).toBe(false);
+  });
+});
+
+/** CK-ORG-01 model v1.1 §2 and A05, on synthetic rows. Gated on TENANT_IT=1; run against a throwaway database. */
+describe.skipIf(process.env.TENANT_IT !== "1")("current membership (real DB)", () => {
+  const tag = `ckmem_${Date.now().toString(36)}`;
+  const users: number[] = [];
+  const orgs: number[] = [];
+  let primary: number, other: number;
+
+  async function actor(rows: Array<[number, string]>, userStatus = "active") {
+    const [{ id }] = await db
+      .insert(s.user)
+      .values({ userName: tag, userEmail: `${tag}-${users.length}@it.test`, userStatus })
+      .returning({ id: s.user.userId });
+    users.push(id);
+    for (const [organisationId, role] of rows) await db.insert(s.userOrganisation).values({ userId: id, organisationId, role });
+    return id;
+  }
+  const denied = { organisationId: null, isOrgAdmin: false, hasLocationAccess: false, locations: [] };
+
+  beforeAll(async () => {
+    const owner = await actor([]);
+    for (const name of ["primary", "other"]) {
+      const [o] = await db.insert(s.organisation).values({ organisationName: `${tag}-${name}`, joinKey: `${tag}-${name}`, createdBy: owner }).returning();
+      orgs.push(o.organisationId);
+    }
+    [primary, other] = orgs;
+    await createStoreLocation(primary, { locationName: tag, classification: "hq" }, owner);
+  });
+
+  afterAll(async () => {
+    await db.update(s.user).set({ selectedLocationId: null }).where(inArray(s.user.userId, users));
+    const venues = db.select({ id: s.storeLocation.storeLocationId }).from(s.storeLocation).where(inArray(s.storeLocation.organisationId, orgs));
+    await db.delete(s.storageArea).where(inArray(s.storageArea.storeLocationId, venues));
+    await db.delete(s.storeLocation).where(inArray(s.storeLocation.organisationId, orgs));
+    await db.delete(s.userOrganisation).where(inArray(s.userOrganisation.userId, users));
+    await db.delete(s.organisation).where(inArray(s.organisation.organisationId, orgs));
+    await db.delete(s.user).where(inArray(s.user.userId, users));
+  });
+
+  it("gives an active admin the admin role, also with a duplicate row that agrees", async () => {
+    const id = await actor([[primary, "admin"], [primary, "admin"]]);
+    expect((await getMembership(id, primary))?.role).toBe("admin");
+    expect(await getUserLocationContext(id)).toMatchObject({ organisationId: primary, isOrgAdmin: true, hasLocationAccess: true });
+  });
+
+  it("denies conflicting rows without downgrading or falling back, and keeps an unrelated organisation", async () => {
+    for (const roles of [["admin", "member"], ["member", "admin"]]) {
+      const id = await actor([[primary, roles[0]], [primary, roles[1]], [other, "admin"]]);
+      expect(await getMembership(id, primary)).toBeNull();
+      expect(await getUserLocationContext(id)).toMatchObject(denied);
+      expect((await getMembership(id, other))?.role).toBe("admin");
+    }
+  });
+
+  /** One handler's answer for this user. */
+  async function call(handler: typeof handleGetMyOrganisation, userId: number, params = {}, body = {}) {
+    let status = 200;
+    let sent: any;
+    const res = { status: (code: number) => ((status = code), res), json: (value: unknown) => (sent = value) };
+    await handler({ user: { sub: userId }, params, body } as unknown as Request, res as unknown as Response, (e) => { throw e; });
+    return { status, body: sent };
+  }
+
+  it("shows the organisation and venue, and lets a member join it, only on current membership", async () => {
+    const [venue] = await db.select().from(s.storeLocation).where(eq(s.storeLocation.organisationId, primary));
+    const assigned = () => db.select().from(s.userStoreLocation).where(eq(s.userStoreLocation.storeLocationId, venue.storeLocationId));
+    const join = (id: number) => call(handleJoinStoreLocation, id, {}, { storeKey: venue.storeKey });
+    const read = (id: number) => call(handleGetStoreLocation, id, { id: venue.storeLocationId });
+    const overview = async (id: number) => (await call(handleGetMyOrganisation, id)).body.organisation;
+
+    for (const id of [await actor([[primary, "admin"]], "suspended"), await actor([[primary, "admin"], [primary, "member"]]), await actor([])]) {
+      expect(await overview(id)).toBeNull();
+      expect((await join(id)).status).toBe(403);
+      // An assignment row written earlier opens nothing either.
+      await db.insert(s.userStoreLocation).values({ userId: id, storeLocationId: venue.storeLocationId });
+      expect((await read(id)).status).toBe(403);
+      expect((await call(handleSwitchLocation, id, {}, { storeLocationId: venue.storeLocationId, moduleKey: tag })).status).toBe(403);
+      expect((await call(handleUpdateModulePreference, id, {}, { storeLocationId: venue.storeLocationId, moduleKey: tag })).status).toBe(403);
+      const [account] = await db.select({ selected: s.user.selectedLocationId }).from(s.user).where(eq(s.user.userId, id));
+      expect(account.selected).toBeNull();
+      expect(await db.select().from(s.userLocationPreference).where(eq(s.userLocationPreference.userId, id))).toEqual([]);
+      await db.delete(s.userStoreLocation).where(eq(s.userStoreLocation.userId, id));
+    }
+    expect(await assigned()).toEqual([]);
+
+    const admin = await actor([[primary, "admin"]]);
+    expect((await overview(admin)).organisationId).toBe(primary);
+    expect((await read(admin)).status).toBe(200);
+    const member = await actor([[primary, "member"]]);
+    expect((await read(member)).status).toBe(403);
+    expect((await join(member)).status).toBe(200);
+    expect((await read(member)).status).toBe(200);
+    expect(await assigned()).toHaveLength(1);
+    await db.delete(s.userStoreLocation).where(eq(s.userStoreLocation.userId, member));
+  });
+
+  it("denies every account that is not active, on the next decision", async () => {
+    for (const userStatus of ["suspended", "cancelled", "deleted"]) {
+      const id = await actor([[primary, "admin"]]);
+      expect(await getMembership(id, primary)).not.toBeNull();
+      await db.update(s.user).set({ userStatus }).where(eq(s.user.userId, id));
+      expect(await getMembership(id, primary)).toBeNull();
+      expect(await getUserLocationContext(id)).toMatchObject(denied);
+    }
   });
 });

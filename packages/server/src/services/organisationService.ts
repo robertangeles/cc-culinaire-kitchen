@@ -6,7 +6,7 @@
  */
 
 import crypto from "crypto";
-import { eq, and } from "drizzle-orm";
+import { eq, and, asc } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { organisation, userOrganisation, user, role, userRole } from "../db/schema.js";
 import { encryptOrgPii, decryptOrgPii, decryptUserPii } from "./piiService.js";
@@ -251,7 +251,8 @@ export async function getUserOrganisation(userId: number) {
       organisation,
       eq(userOrganisation.organisationId, organisation.organisationId)
     )
-    .where(eq(userOrganisation.userId, userId));
+    .where(eq(userOrganisation.userId, userId))
+    .orderBy(asc(userOrganisation.userOrganisationId));
 
   const row = rows[0];
   if (!row) return null;
@@ -380,7 +381,7 @@ export async function getOrganisationMembers(organisationId: number) {
 
 /** Check whether a user is a member of an organisation, returning the membership row. */
 export async function getMembership(userId: number, organisationId: number) {
-  const role = agreedRole(await currentMemberships(userId), organisationId);
+  const role = agreedRole(await currentMemberships(userId, organisationId), organisationId);
   return role === null ? null : { userId, organisationId, role };
 }
 

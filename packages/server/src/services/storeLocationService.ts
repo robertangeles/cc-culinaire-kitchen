@@ -17,6 +17,7 @@ import {
   wasteLog,
   prepSession,
 } from "../db/schema.js";
+import { agreedRole, currentMemberships } from "./membership.js";
 import { encryptPii, decryptPii } from "../utils/crypto.js";
 import { decryptUserPii } from "./piiService.js";
 import { seedDefaultAreas } from "./storageAreaService.js";
@@ -330,17 +331,7 @@ export async function joinStoreLocation(userId: number, storeKey: string) {
   }
 
   // Cross-org guard: verify user is a member of the org that owns this location
-  const membership = await db
-    .select()
-    .from(userOrganisation)
-    .where(
-      and(
-        eq(userOrganisation.userId, userId),
-        eq(userOrganisation.organisationId, location.organisationId)
-      )
-    );
-
-  if (membership.length === 0) {
+  if (agreedRole(await currentMemberships(userId, location.organisationId), location.organisationId) === null) {
     throw new JoinError("You must be a member of this organisation first.", "NOT_ORG_MEMBER", 403);
   }
 
@@ -641,7 +632,17 @@ export async function hasLocationAccess(
   userId: number,
   storeLocationId: string
 ): Promise<boolean> {
-  // Check direct assignment
+  const [location] = await db
+    .select({ organisationId: storeLocation.organisationId })
+    .from(storeLocation)
+    .where(eq(storeLocation.storeLocationId, storeLocationId));
+  if (!location) return false;
+
+  // Membership of the venue's organisation comes first: an assignment alone proves nothing (CK-ORG-01).
+  const role = agreedRole(await currentMemberships(userId, location.organisationId), location.organisationId);
+  if (role === null) return false;
+  if (role === "admin") return true;
+
   const assignment = await db
     .select()
     .from(userStoreLocation)
@@ -651,27 +652,5 @@ export async function hasLocationAccess(
         eq(userStoreLocation.storeLocationId, storeLocationId)
       )
     );
-
-  if (assignment.length > 0) return true;
-
-  // Check org admin status
-  const location = await db
-    .select({ organisationId: storeLocation.organisationId })
-    .from(storeLocation)
-    .where(eq(storeLocation.storeLocationId, storeLocationId));
-
-  if (location.length === 0) return false;
-
-  const membership = await db
-    .select()
-    .from(userOrganisation)
-    .where(
-      and(
-        eq(userOrganisation.userId, userId),
-        eq(userOrganisation.organisationId, location[0].organisationId),
-        eq(userOrganisation.role, "admin")
-      )
-    );
-
-  return membership.length > 0;
+  return assignment.length > 0;
 }

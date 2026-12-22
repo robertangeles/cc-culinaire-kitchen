@@ -6,13 +6,13 @@ import { and, asc, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { user, userOrganisation } from "../db/schema.js";
 
-/** An active account's membership rows, oldest first. */
-export function currentMemberships(userId: number) {
+/** An active account's membership rows, oldest first. A decision about one organisation reads only that one's rows. */
+export function currentMemberships(userId: number, organisationId?: number) {
   return db
     .select({ organisationId: userOrganisation.organisationId, role: userOrganisation.role })
     .from(userOrganisation)
     .innerJoin(user, and(eq(user.userId, userOrganisation.userId), eq(user.userStatus, "active")))
-    .where(eq(userOrganisation.userId, userId))
+    .where(and(eq(userOrganisation.userId, userId), organisationId === undefined ? undefined : eq(userOrganisation.organisationId, organisationId)))
     .orderBy(asc(userOrganisation.userOrganisationId));
 }
 

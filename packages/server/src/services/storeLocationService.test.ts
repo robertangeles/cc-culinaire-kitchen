@@ -122,6 +122,8 @@ vi.mock("./piiService.js", () => ({
   }),
 }));
 
+vi.mock("./membership.js", async (orig) => ({ ...(await orig<object>()), currentMemberships: vi.fn() }));
+
 // ── Tests ─────────────────────────────────────────────────────────────
 
 describe("storeLocationService", () => {
@@ -157,17 +159,20 @@ describe("storeLocationService", () => {
   });
 
   describe("hasLocationAccess", () => {
-    it("returns true when user is directly assigned", async () => {
+    it("returns true for an assigned member, and false for an assignment without a membership", async () => {
       const dbModule = await import("../db/index.js");
       (dbModule.db.select as any).mockImplementation(() => ({
         from: vi.fn(() => ({
-          where: vi.fn(() => [{ userStoreLocationId: "asg-1" }]),
+          where: vi.fn(() => [{ organisationId: 1, userStoreLocationId: "asg-1" }]),
         })),
       }));
+      const { currentMemberships } = await import("./membership.js");
 
       const { hasLocationAccess } = await import("./storeLocationService.js");
-      const result = await hasLocationAccess(1, "uuid-1");
-      expect(result).toBe(true);
+      vi.mocked(currentMemberships).mockResolvedValueOnce([{ organisationId: 1, role: "member" }]);
+      expect(await hasLocationAccess(1, "uuid-1")).toBe(true);
+      vi.mocked(currentMemberships).mockResolvedValueOnce([]);
+      expect(await hasLocationAccess(1, "uuid-1")).toBe(false);
     });
   });
 });

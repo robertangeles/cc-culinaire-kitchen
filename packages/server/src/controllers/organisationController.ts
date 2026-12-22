@@ -227,7 +227,9 @@ export async function handleGetOrganisation(req: Request, res: Response, next: N
 export async function handleGetMyOrganisation(req: Request, res: Response, next: NextFunction) {
   try {
     const org = await getUserOrganisation(req.user!.sub);
-    res.json({ organisation: org });
+    // No current membership of it, no organisation data (CK-ORG-01).
+    const member = org && (await getMembership(req.user!.sub, org.organisationId));
+    res.json({ organisation: member ? org : null });
   } catch (err) {
     next(err);
   }
