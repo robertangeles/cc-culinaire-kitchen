@@ -26,6 +26,7 @@ function getResend(): Resend | null {
 const FROM_EMAIL = process.env.RESEND_FROM_EMAIL ?? "noreply@culinaire.kitchen";
 import { CLIENT_URL, PORT } from "../utils/env.js";
 import { escapeStrings } from "../utils/escapeHtml.js";
+import { failureMeta } from "../utils/safeFailureLog.js";
 
 /**
  * Sends an email verification link to a newly registered user.
@@ -71,7 +72,7 @@ export async function sendVerificationEmail(
   });
 
   if (error) {
-    logger.error({ error }, "Failed to send verification email");
+    logger.error(failureMeta("send_verification", error), "Failed to send verification email");
   }
 }
 

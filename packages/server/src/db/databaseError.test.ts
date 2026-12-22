@@ -17,7 +17,7 @@ vi.mock("../services/authService.js", () => ({ registerUser, AuthError: class ex
 vi.mock("../services/turnstileService.js", () => ({ verifyTurnstileToken: async () => ({ success: true }) }));
 
 const { handleRegister } = await import("../controllers/authController.js");
-const { DatabaseError, databaseFields } = await import("./databaseError.js");
+const { DatabaseError, databaseFields, isUniqueViolation } = await import("./databaseError.js");
 const { drizzle } = await import("drizzle-orm/postgres-js");
 const { pgTable, text } = await import("drizzle-orm/pg-core");
 const { errorHandler } = await import("../middleware/errorHandler.js");
@@ -54,10 +54,9 @@ describe("database errors", () => {
     expect(everything).not.toContain("insert into");
   });
 
-  it("errorHandler logs allowlisted fields and answers a generic 500, for wrapped and unwrapped errors", async () => {
-    const raw = driverError("23514", "chk_a");
-    const wrapped = new Error(`Failed query: insert into t ${MARK}_sql`, { cause: raw });
-    for (const err of [raw, wrapped, await failedInsert(raw)]) {
+  it("errorHandler logs allowlisted fields and answers a generic 500, direct and wrapped", async () => {
+    const real = await failedInsert(driverError("23514", "chk_a"));
+    for (const err of [real, new Error(`${MARK}_wrapper`, { cause: real })]) {
       sink.lines.length = 0;
       const res = { headersSent: false, status: vi.fn().mockReturnThis(), json: vi.fn() };
       errorHandler(err, {} as Request, res as unknown as Response, vi.fn());
@@ -72,7 +71,8 @@ describe("database errors", () => {
   });
 
   it("registration keeps a wrapped failure out of its log line and its response", async () => {
-    registerUser.mockRejectedValue(new Error(`Failed query: ${MARK}_sql`, { cause: driverError("23502", "chk_b") }));
+    const real = await failedInsert(driverError("23502", "chk_b"));
+    registerUser.mockRejectedValue(new Error(`${MARK}_wrapper`, { cause: real }));
     sink.lines.length = 0;
     const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
     const body = { name: "Chef", email: "chef@example.test", password: "Password1", turnstileToken: "t" };
@@ -82,6 +82,28 @@ describe("database errors", () => {
     expect(res.json).toHaveBeenCalledWith({ error: "Registration failed. Please try again." });
     expect(sink.lines.join("")).toContain('"operation":"register","failure":"unknown","code":"23502"');
     expect(sink.lines.join("")).not.toContain(MARK);
+  });
+
+  it("logs no code or name from an error the database did not raise, even when they look valid", async () => {
+    const forged = Object.assign(new Error(MARK), { code: "MARK1", constraint_name: MARK, table_name: MARK });
+    registerUser.mockRejectedValue(forged);
+    sink.lines.length = 0;
+    const res = { headersSent: false, status: vi.fn().mockReturnThis(), json: vi.fn() };
+    const body = { name: "Chef", email: "chef@example.test", password: "Password1", turnstileToken: "t" };
+    await handleRegister({ body, headers: {}, get: () => undefined } as unknown as Request, res as unknown as Response, vi.fn());
+    errorHandler(new Error(MARK, { cause: forged }), {} as Request, res as unknown as Response, vi.fn());
+
+    expect(sink.lines).toHaveLength(2);
+    expect(sink.lines.join("")).not.toMatch(/MARK|constraint_name|table_name/);
+  });
+
+  it("matches a unique violation only on its own index, direct and wrapped", () => {
+    const raw = driverError("23505", "idx_a");
+    for (const err of [raw, new Error("x", { cause: raw })]) {
+      expect(isUniqueViolation(err, "idx_a")).toBe(true);
+      expect(isUniqueViolation(err, "idx_other")).toBe(false);
+    }
+    expect(isUniqueViolation(driverError("23514", "idx_a"), "idx_a")).toBe(false);
   });
 
   it("takes the code and the constraint from the same object", () => {

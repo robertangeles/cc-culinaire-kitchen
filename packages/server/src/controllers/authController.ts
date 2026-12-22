@@ -36,7 +36,7 @@ import { verifyTurnstileToken } from "../services/turnstileService.js";
 import { getCredentialValueWithFallback } from "../services/credentialService.js";
 import { removeSignedOutDeviceTokens } from "../services/pushDeviceService.js";
 import { failureMeta } from "../utils/safeFailureLog.js";
-import { databaseFields } from "../db/databaseError.js";
+import { databaseLogFields } from "../db/databaseError.js";
 
 const logger = pino({ name: "authController" });
 
@@ -86,10 +86,7 @@ async function enforceTurnstileForWeb(
 
   const result = await verifyTurnstileToken(token, req.ip);
   if (!result.success) {
-    logger.warn(
-      { errorCodes: result.errorCodes, ip: req.ip },
-      "Turnstile verification failed",
-    );
+    logger.warn({ operation: "turnstile_verify" }, "Turnstile verification failed");
     res.status(400).json({ error: "Security check failed. Please try again." });
     return false;
   }
@@ -201,7 +198,7 @@ export async function handleRegister(
         await linkGuestConversations(guestToken, userId);
         logger.info({ userId, guestToken }, "Guest conversations linked to new user");
       } catch (err) {
-        logger.warn({ ...failureMeta("link_guest", err), ...databaseFields(err) }, "Failed to link guest conversations (non-fatal)");
+        logger.warn({ ...failureMeta("link_guest", err), ...databaseLogFields(err) }, "Failed to link guest conversations (non-fatal)");
       }
     }
 
@@ -219,7 +216,7 @@ export async function handleRegister(
       res.status(409).json({ error: "An account with this email already exists." });
       return;
     }
-    logger.error({ ...failureMeta("register", err), ...databaseFields(err) }, "Registration failed");
+    logger.error({ ...failureMeta("register", err), ...databaseLogFields(err) }, "Registration failed");
     res.status(500).json({ error: "Registration failed. Please try again." });
   }
 }

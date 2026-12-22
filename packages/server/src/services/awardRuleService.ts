@@ -298,7 +298,7 @@ export async function upsertAwardRule(input: AwardRuleInput, actorUserId: number
 
   if (!input.effectiveFrom) throw new AwardRuleError("An effective-from date is required", 400);
 
-  return withRetryOnConflict(() =>
+  return withRetryOnConflict("idx_award_rule_one_active", () =>
     upsertAwardRuleAttempt(awardCode, input.ruleType, jurisdiction, input, actorUserId),
   );
 }

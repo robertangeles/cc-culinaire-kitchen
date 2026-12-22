@@ -22,7 +22,7 @@ import { ZodError } from "zod";
 import { IncompatibleUnitsError } from "@culinaire/shared";
 import { AppError } from "../utils/appError.js";
 import { failureMeta } from "../utils/safeFailureLog.js";
-import { databaseFields } from "../db/databaseError.js";
+import { databaseLogFields } from "../db/databaseError.js";
 
 const log = pino({ transport: { target: "pino-pretty" } });
 
@@ -56,7 +56,7 @@ export function errorHandler(
   _next: NextFunction
 ): void {
   // Allowlisted fields only: an error object can carry SQL, bound values and provider text.
-  log.error({ ...failureMeta("request", err), ...databaseFields(err) }, "Unhandled error");
+  log.error({ ...failureMeta("request", err), ...databaseLogFields(err) }, "Unhandled error");
 
   if (res.headersSent) return;
 

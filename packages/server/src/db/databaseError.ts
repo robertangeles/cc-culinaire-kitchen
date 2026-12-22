@@ -21,6 +21,22 @@ export function databaseFields(err: unknown): { code?: string; constraint_name?:
   return {};
 }
 
+/** True for a unique violation (23505) of exactly this index, direct or wrapped. */
+export function isUniqueViolation(err: unknown, index: string): boolean {
+  const { code, constraint_name } = databaseFields(err);
+  return code === "23505" && constraint_name === index;
+}
+
+/**
+ * The only database fields a log may carry, taken from an error this module built. Any other error can
+ * put private text in `code`, `constraint_name` or `table_name`.
+ */
+export function databaseLogFields(err: unknown): ReturnType<typeof databaseFields> {
+  const own = [err, (err as { cause?: unknown } | null)?.cause].find((e) => e instanceof DatabaseError);
+  const fields = databaseFields(own);
+  return fields.code && /^[0-9A-Z]{5}$/.test(fields.code) ? fields : {};
+}
+
 export class DatabaseError extends Error {
   declare code?: string;
   declare constraint_name?: string;

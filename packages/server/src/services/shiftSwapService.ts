@@ -39,6 +39,7 @@ import { requestConsent } from "./consentService.js";
 import { createInApp } from "./notificationService.js";
 import * as auditService from "./auditService.js";
 import pino from "pino";
+import { isUniqueViolation } from "../db/databaseError.js";
 
 const logger = pino({ name: "shiftSwapService" });
 
@@ -137,7 +138,7 @@ export async function offerSwap(orgId: number, assignmentId: string, callerUserI
     });
     return created;
   } catch (err) {
-    if ((err as { code?: string }).code === "23505") {
+    if (isUniqueViolation(err, "idx_shift_swap_request_open_unique")) {
       throw new RosterError("This shift is already offered for swap.", 409);
     }
     throw err;

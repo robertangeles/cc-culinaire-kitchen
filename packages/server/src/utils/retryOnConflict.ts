@@ -9,11 +9,13 @@
  * re-reads the now-closed state and completes cleanly instead of surfacing
  * a raw constraint-violation error.
  */
-export async function withRetryOnConflict<T>(attempt: () => Promise<T>): Promise<T> {
+import { isUniqueViolation } from "../db/databaseError.js";
+
+export async function withRetryOnConflict<T>(oneActiveIndex: string, attempt: () => Promise<T>): Promise<T> {
   try {
     return await attempt();
   } catch (err) {
-    if ((err as { code?: string })?.code === "23505") {
+    if (isUniqueViolation(err, oneActiveIndex)) {
       return attempt();
     }
     throw err;
