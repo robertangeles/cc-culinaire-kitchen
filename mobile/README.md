@@ -541,14 +541,14 @@ turns the save into an edit of it. Save and submit that only failed to submit op
 
 **Costs.** A price, total, stock or par the server leaves out is not shown, never zero (`figure` in `packages/shared/src/schemas/purchasing.ts`). The form adds up only the prices on it and says how many items have none.
 
-**Stock and par on an existing order.** The order screen shows them under each line, as "In stock 4 kg, par 25 kg". They are the store room stock and the par of the order's own location, which may not be the one chosen on the phone, in the kitchen unit. The phone reads them after each read of the order (`GET /api/inventory/locations/:locId/ingredients`). A line shows neither figure:
+**Stock and par on an existing order.** The order screen shows them under each line, as "In stock 4 kg, par 25 kg" (mock-only sample quantities). They are the store room stock and the par of the order's own location, which may not be the one chosen on the phone, in the kitchen unit. The phone reads them after each read of the order (`GET /api/inventory/locations/:locId/ingredients`). A line shows neither figure:
 
 - until that read answers, or if it fails, or if the latest read of the order failed (no signal, for one);
 - for someone without `inventory:count`, which the route needs;
 - for an item not in use at that location;
 - for a line ordered in a unit that is neither the item's kitchen unit nor its package unit.
 
-One figure the server leaves out is left out on its own, and a zero is shown. Without `inventory:cost` the server leaves out the stock quantity, so the line shows the par alone ("Par 25 kg"). The organisation par is not used here, so an item with no par at the location shows none. The order form does fall back to it.
+One figure the server leaves out is left out on its own, and a zero is shown. Without `inventory:cost` the server leaves out the stock quantity, so the line shows the par alone ("Par 25 kg", a mock-only sample quantity). The organisation par is not used here, so an item with no par at the location shows none. The order form does fall back to it.
 
 **Approvals.** Where the server says `canApprove: false` (an order the approver raised or changed while someone else can approve it) the reason is shown instead of Approve; Reject stays. Whether an order needs
 approval at all (the spending limit, an unpriced line) is the server's answer to Submit. Approve and Reject ask the app lock first (below): someone who unlocked more than two minutes ago is asked again, and a prompt that does not go through sends nothing.
