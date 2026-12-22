@@ -38,15 +38,10 @@ function setup(responses: Array<Response | Error | ((req: Request) => Response |
 }
 
 describe("work belongs to the sign-in that started it", () => {
-  const gate = <T = void>() => {
-    let open!: (v: T) => void;
-    return { promise: new Promise<T>((r) => (open = r)), open };
-  };
+  const gate = <T = void>(open?: (v: T) => void) => ({ promise: new Promise<T>((r) => (open = r)), open: (v: T) => open!(v) });
   const B = { accessToken: "B1", refreshToken: "R1" }; // the same account again: same refresh token, new sign-in
   const rotated = () => json(200, { tokens: { accessToken: "A2", refreshToken: "R2" } });
   const switches = [["signed out", null], ["signed in again", B]] as const;
-  const change = (s: TokenStore, to: Tokens | null) => (to ? s.save(to) : s.clear());
-  const sent = (seen: Request[]) => seen.map((r) => r.headers.get("authorization"));
 
   it.each(switches)("sends nothing when %s during the token load", async (_, to) => {
     const t = setup([]);
@@ -54,7 +49,7 @@ describe("work belongs to the sign-in that started it", () => {
     const held = gate();
     t.store.load = async () => (await held.promise, load());
     const call = t.client.request("POST", "/api/x", { body: {} });
-    await change(t.signIns, to);
+    await (to ? t.signIns.save(to) : t.signIns.clear());
     held.open();
     await expect(call).rejects.toMatchObject({ code: "aborted" });
     expect(t.fetchFn).not.toHaveBeenCalled();
@@ -67,7 +62,7 @@ describe("work belongs to the sign-in that started it", () => {
     const push = createPush({ native: {} as never, api: createNotificationsApi(t.client, t.signIns), kv, getUserId: () => 7, lease: t.signIns.lease });
     const saved = vi.fn(async () => {});
     const session = createSession({ api: createAuthApi(t.client, t.signIns), hasTokens: async () => true, snapshots: { load: async () => null, save: saved }, beforeSignOut: push.beforeSignOut });
-    return { ...t, session, kv, saved, paths: () => t.seen.map((r) => r.url.split("/").pop()) };
+    return { ...t, session, push, kv, saved, paths: () => t.seen.map((r) => r.url.split("/").pop()) };
   }
   const ok = () => json(200, {});
   it("Session.signOut stops ordinary work at once, while its push cleanup still refreshes and sends", async () => {
@@ -81,7 +76,7 @@ describe("work belongs to the sign-in that started it", () => {
     await out;
     expect(t.paths()).toEqual(["unregister-device", "refresh", "unregister-device", "logout"]);
     expect(await t.seen[3].json()).toEqual({ refreshToken: "R2" });
-    expect([t.store.current, t.session.getSnapshot().state.phase]).toEqual([null, "signedOut"]);
+    expect([t.store.current, t.session.getSnapshot().state.phase, t.push.getStatus()]).toEqual([null, "signedOut", "checking"]);
     expect(t.saved).toHaveBeenLastCalledWith(null);
   });
 
@@ -100,43 +95,49 @@ describe("work belongs to the sign-in that started it", () => {
     expect([t.store.current, t.session.getSnapshot().state.phase]).toEqual([null, "signedOut"]);
   });
 
-  it.each([["key read", []], ["unregister", ["unregister-device"]], ["logout", ["unregister-device", "logout"]]] as const)(
+  it.each([["key read", []], ["unregister", ["unregister-device"]], ["key delete", ["unregister-device"]], ["logout", ["unregister-device", "logout"]]] as const)(
     "a sign-in arriving during the old sign-out's %s keeps its tokens and state", async (at, expected) => {
     const held = gate();
     const slow = async () => (await held.promise, ok());
-    const t = leaving(at === "logout" ? [ok(), slow] : [slow], at === "key read" ? held.promise : undefined);
+    const t = leaving(at === "logout" ? [ok(), slow] : at === "key delete" ? [ok()] : [slow], at === "key read" ? held.promise : undefined);
+    if (at === "key delete") t.kv.delete.mockImplementation(() => held.promise);
+    const published = vi.fn();
+    t.push.subscribe(published);
     const out = t.session.signOut();
     await new Promise((r) => setTimeout(r));
     expect(t.paths()).toEqual(expected);
     await t.signIns.save(B);
+    published.mockClear();
     held.open();
     await out;
-    expect(t.paths()).toEqual(expected);
+    expect([t.paths(), published.mock.calls.length]).toEqual([expected, 0]);
     expect([t.store.current, t.session.getSnapshot().state.phase]).toEqual([B, "restoring"]); // never published "signedOut"
     expect(t.saved).not.toHaveBeenCalled();
-    if (at !== "logout") expect(t.kv.delete).not.toHaveBeenCalled();
+    if (at === "key read" || at === "unregister") expect(t.kv.delete).not.toHaveBeenCalled();
   });
 
   const granted = async () => ({ status: "granted" as const, canAskAgain: true });
+  const phone = { platform: "android" as const, permission: granted, requestPermission: granted, token: async () => "new-device", openSettings: vi.fn() };
+  const wanted = { get: async () => "1", set: async () => {}, delete: async () => {} };
+  it.each([["on", "sync"], ["off", "disable"]] as const)("a sign-in replaced as push publishes %s (%s) sends nothing", async (status, flow) => {
+    const t = setup([ok()]);
+    const push = createPush({ native: phone, api: createNotificationsApi(t.client, t.signIns), kv: wanted, getUserId: () => 7, lease: t.signIns.lease });
+    push.subscribe(() => push.getStatus() === status && void t.signIns.save(B));
+    await push[flow]();
+    expect([push.getStatus(), t.seen]).toEqual([status, []]);
+  });
   it.each([
     ["enable", "permission"], ["enable", "token"], ["enable", "set"], ["sync", "token"], ["disable", "get"], ["disable", "unregister-device"],
   ] as const)("push %s held at %s writes and sends nothing once another or the same account signs in", async (flow, at) => {
     for (const next of [8, 7]) {
       const held = gate();
       let reached = false, user = 7;
-      const stop = async (point: string) => {
-        if (point !== at || reached) return;
-        reached = true;
-        await held.promise;
-      };
+      const stop = async (point: string) => void (point === at && !reached && ((reached = true), await held.promise));
       const reply = async (r: Request) => (await stop(r.url.split("/").pop()!), ok());
       const t = setup([reply, ok(), ok()]);
       const values = new Map([["push.wanted.7", "1"], ["push.token.7", "old-device"]]);
-      const kv = {
-        get: async (k: string) => (await stop(k.startsWith("push.token") ? "get" : ""), values.get(k) ?? null),
-        set: async (k: string, v: string) => (values.set(k, v), await stop(k.startsWith("push.token") ? "set" : "")),
-        delete: async (k: string) => void values.delete(k),
-      };
+      const point = (k: string, at: string) => stop(k.startsWith("push.token") ? at : "");
+      const kv = { get: async (k: string) => (await point(k, "get"), values.get(k) ?? null), set: async (k: string, v: string) => (values.set(k, v), await point(k, "set")), delete: async (k: string) => void values.delete(k) };
       const native = { platform: "android" as const, permission: async () => (await stop("permission"), granted()), requestPermission: granted, token: async () => (await stop("token"), "old-device"), openSettings: vi.fn() };
       const push = createPush({ native, api: createNotificationsApi(t.client, t.signIns), kv, getUserId: () => user, lease: t.signIns.lease });
       const old = push[flow]();
@@ -156,16 +157,14 @@ describe("work belongs to the sign-in that started it", () => {
     const held = gate<string>();
     const t = setup([ok()]);
     const token = vi.fn(async () => "new-device").mockImplementationOnce(() => held.promise);
-    const kv = { get: async () => "1", set: async () => {}, delete: async () => {} };
-    const native = { platform: "android" as const, permission: granted, requestPermission: granted, token, openSettings: vi.fn() };
-    const push = createPush({ native, api: createNotificationsApi(t.client, t.signIns), kv, getUserId: () => 7, lease: t.signIns.lease });
+    const push = createPush({ native: { ...phone, token }, api: createNotificationsApi(t.client, t.signIns), kv: wanted, getUserId: () => 7, lease: t.signIns.lease });
     const old = push.sync();
     await vi.waitFor(() => expect(token).toHaveBeenCalled());
     await t.signIns.save(B);
     await push.sync();
     held.open("old-device");
     await old;
-    expect([sent(t.seen), await t.seen[0].json()]).toEqual([["Bearer B1"], { deviceToken: "new-device", platform: "android", refreshToken: "R1" }]);
+    expect([t.seen.map((r) => r.headers.get("authorization")), await t.seen[0].json()]).toEqual([["Bearer B1"], { deviceToken: "new-device", platform: "android", refreshToken: "R1" }]);
   });
 
   it("signing out twice while the push cleanup refreshes uses the old refresh token once", async () => {
@@ -233,18 +232,13 @@ describe("work belongs to the sign-in that started it", () => {
   ];
 
   it.each(bodyReaders)("%s does not send a refresh token read before the sign-in was replaced", async (_, run) => {
-    const to = B;
     const t = setup([]);
     const load = t.store.load;
     const held = gate();
-    t.store.load = async () => {
-      const tokens = await load();
-      await held.promise;
-      return tokens;
-    };
+    t.store.load = () => load().then(async (tokens) => (await held.promise, tokens));
     const call = run(t);
     await new Promise((r) => setTimeout(r));
-    await change(t.signIns, to);
+    await t.signIns.save(B);
     held.open();
     await expect(call).rejects.toMatchObject({ code: "aborted" });
     expect(t.fetchFn).not.toHaveBeenCalled();

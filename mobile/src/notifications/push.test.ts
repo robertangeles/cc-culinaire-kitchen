@@ -33,7 +33,7 @@ describe("push on this phone", () => {
     const t = setup();
     await t.push.enable();
     expect(t.native.requestPermission).toHaveBeenCalledTimes(1);
-    expect(t.api.registerDevice).toHaveBeenCalledWith("ExponentPushToken[abc]", "android");
+    expect(t.api.registerDevice).toHaveBeenCalledWith("ExponentPushToken[abc]", "android", expect.any(Function));
     expect(t.push.getStatus()).toBe("on");
   });
 
@@ -75,7 +75,7 @@ describe("push on this phone", () => {
     const t = setup();
     await t.push.enable();
     await t.push.disable();
-    expect(t.api.unregisterDevice).toHaveBeenCalledWith("ExponentPushToken[abc]");
+    expect(t.api.unregisterDevice).toHaveBeenCalledWith("ExponentPushToken[abc]", undefined, undefined, expect.any(Function));
     await t.push.sync();
     expect(t.api.registerDevice).toHaveBeenCalledTimes(1);
     expect(t.push.getStatus()).toBe("off");

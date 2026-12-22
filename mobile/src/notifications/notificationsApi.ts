@@ -20,14 +20,13 @@ export function createNotificationsApi(client: ApiClient, tokenStore: TokenStore
     },
 
     /** The refresh token goes with it, so the server ties the token to this sign-in and drops it when the sign-in ends. */
-    async registerDevice(deviceToken: string, platform: "android" | "ios"): Promise<void> {
-      const isCurrent = (tokenStore as Partial<SignInStore>).lease?.();
+    async registerDevice(deviceToken: string, platform: "android" | "ios", isCurrent = (tokenStore as Partial<SignInStore>).lease?.()): Promise<void> {
       const tokens = await tokenStore.load();
       await client.request("POST", "/api/notifications/register-device", { body: { deviceToken, platform, refreshToken: tokens?.refreshToken }, isCurrent });
     },
 
-    async unregisterDevice(deviceToken: string, timeoutMs?: number, departing?: () => boolean): Promise<void> {
-      await client.request("POST", "/api/notifications/unregister-device", { body: { deviceToken }, timeoutMs, departing });
+    async unregisterDevice(deviceToken: string, timeoutMs?: number, departing?: () => boolean, isCurrent?: () => boolean): Promise<void> {
+      await client.request("POST", "/api/notifications/unregister-device", { body: { deviceToken }, timeoutMs, departing, isCurrent });
     },
 
     preferences(): Promise<PushPreferences> {

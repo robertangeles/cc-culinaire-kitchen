@@ -65,10 +65,10 @@ export function createPush({ native, api, kv, getUserId, lease }: PushDeps) {
     await kv.set(tokenKey(userId), token);
     if (!current()) return;
     set("on");
-    await api.registerDevice(token, native.platform).catch(() => undefined);
+    await api.registerDevice(token, native.platform, current).catch(() => undefined);
   }
 
-  /** `current` is taken before the first wait. The API takes its own lease as it is called, so check right before each call. */
+  /** `current` is taken before the first wait. A status listener can end the sign-in, so API calls carry `current` too. */
   async function run(work: (userId: number, current: () => boolean) => Promise<void>) {
     const userId = getUserId();
     const current = lease();
@@ -124,7 +124,7 @@ export function createPush({ native, api, kv, getUserId, lease }: PushDeps) {
         if (!current()) return;
         set("off");
         if (token) {
-          await api.unregisterDevice(token).catch(() => undefined);
+          await api.unregisterDevice(token, undefined, undefined, current).catch(() => undefined);
           if (current()) await kv.delete(tokenKey(userId));
         }
       });
@@ -139,7 +139,7 @@ export function createPush({ native, api, kv, getUserId, lease }: PushDeps) {
       await api.unregisterDevice(token, UNREGISTER_TIMEOUT_MS, departing).catch(() => undefined);
       if (departing?.() === false) return;
       await kv.delete(tokenKey(userId)).catch(() => undefined);
-      set("checking");
+      if (departing?.() !== false) set("checking"); // a newer sign-in may have published its own status meanwhile
     },
 
     openSettings: () => native.openSettings(),
