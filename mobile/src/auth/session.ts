@@ -79,6 +79,7 @@ export function createSession({ api, hasTokens, snapshots, googleIdToken, appleC
     listeners.forEach((l) => l());
   }
 
+  let leaving: { departing: () => boolean; done: Promise<void> } | null = null;
   let latest = 0; // only the newest request ends "busy": an old sign-out finishing late leaves a newer sign-in's alone
   async function run(work: () => Promise<void>) {
     const mine = ++latest;
@@ -281,14 +282,21 @@ export function createSession({ api, hasTokens, snapshots, googleIdToken, appleC
     },
 
     signOut() {
+      if (leaving?.departing()) return leaving.done; // a second tap is the same sign-out
       const departing = api.endSignIn(); // before anything waits: ordinary work stops here
-      return run(async () => {
+      const done = run(async () => {
         await beforeSignOut?.(departing);
         await api.signOut(departing);
         if (!departing()) return; // someone signed in meanwhile: the screen and saved user are theirs
         await snapshots.save(null);
         if (departing()) set({ state: { phase: "signedOut" } });
       });
+      const over = () => {
+        if (leaving?.done === done) leaving = null;
+      };
+      leaving = { departing, done };
+      void done.then(over, over);
+      return done;
     },
 
     /** After the person changed their name or picture: read them again, so every screen shows the change. A failure keeps what is shown. */

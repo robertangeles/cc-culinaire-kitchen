@@ -65,7 +65,7 @@ export function trackSignIns(store: TokenStore | SignInStore): SignInStore {
       return () => live && taken === signIn;
     },
     end() {
-      if (!ending) move(true); // a second tap is the same departing sign-in: its cleanup shares one refresh
+      move(true);
       ending = true;
       const taken = saves;
       return () => taken === saves;

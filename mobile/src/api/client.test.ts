@@ -174,12 +174,23 @@ describe("work belongs to the sign-in that started it", () => {
     const first = t.session.signOut();
     await vi.waitFor(() => expect(t.paths()).toContain("refresh"));
     const second = t.session.signOut();
-    await vi.waitFor(() => expect(t.paths()).toHaveLength(3));
     await new Promise((r) => setTimeout(r));
     reply.open(rotated());
     await Promise.all([first, second]);
     expect(t.paths().filter((p) => p === "refresh")).toHaveLength(1);
     expect(t.store.current).toBeNull();
+  });
+
+  it("a second Sign out is the same sign-out: nothing more is sent and the sign-in screen is not left busy", async () => {
+    const held = gate<Response>();
+    const t = leaving([ok(), () => held.promise, ok(), () => new Promise<Response>(() => {})]); // a second logout would never answer
+    const first = t.session.signOut();
+    void t.session.signOut();
+    await vi.waitFor(() => expect(t.paths()).toContain("logout"));
+    held.open(ok());
+    await first;
+    expect(t.paths()).toEqual(["unregister-device", "logout"]);
+    expect([t.session.getSnapshot().busy, t.session.getSnapshot().state.phase]).toEqual([false, "signedOut"]);
   });
 
   it("an old sign-out ending leaves the newer sign-in busy", async () => {
