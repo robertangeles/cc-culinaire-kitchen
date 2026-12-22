@@ -220,6 +220,15 @@ export async function getStoreLocation(storeLocationId: string) {
   return { ...row, ...pii };
 }
 
+/** The organisation that owns a venue: all an admin decision needs before any venue detail is read. */
+export async function getStoreLocationOwner(storeLocationId: string) {
+  const [row] = await db
+    .select({ organisationId: storeLocation.organisationId })
+    .from(storeLocation)
+    .where(eq(storeLocation.storeLocationId, storeLocationId));
+  return row ?? null;
+}
+
 /** Get all active store locations for an organisation. */
 export async function getOrgStoreLocations(organisationId: number) {
   const rows = await db
@@ -583,34 +592,21 @@ export async function getLocationPulse(storeLocationId: string) {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Get store locations assigned to a user (direct assignments only). */
-export async function getUserStoreLocations(userId: number) {
+/** The venues of one organisation assigned to a user, with only the fields the location context returns. */
+export async function getUserStoreLocations(userId: number, organisationId: number) {
   const rows = await db
     .select({
       storeLocationId: storeLocation.storeLocationId,
       organisationId: storeLocation.organisationId,
       locationName: storeLocation.locationName,
       classification: storeLocation.classification,
-      addressLine1: storeLocation.addressLine1,
-      addressLine2: storeLocation.addressLine2,
-      suburb: storeLocation.suburb,
       state: storeLocation.state,
-      country: storeLocation.country,
-      postcode: storeLocation.postcode,
       locationNameEnc: storeLocation.locationNameEnc,
       locationNameIv: storeLocation.locationNameIv,
       locationNameTag: storeLocation.locationNameTag,
-      locationAddressEnc: storeLocation.locationAddressEnc,
-      locationAddressIv: storeLocation.locationAddressIv,
-      locationAddressTag: storeLocation.locationAddressTag,
-      storeKey: storeLocation.storeKey,
       colorAccent: storeLocation.colorAccent,
       photoPath: storeLocation.photoPath,
       ianaTimezone: storeLocation.ianaTimezone,
-      isActiveInd: storeLocation.isActiveInd,
-      createdBy: storeLocation.createdBy,
-      createdDttm: storeLocation.createdDttm,
-      updatedDttm: storeLocation.updatedDttm,
     })
     .from(userStoreLocation)
     .innerJoin(
@@ -620,6 +616,7 @@ export async function getUserStoreLocations(userId: number) {
     .where(
       and(
         eq(userStoreLocation.userId, userId),
+        eq(storeLocation.organisationId, organisationId),
         eq(storeLocation.isActiveInd, true)
       )
     );

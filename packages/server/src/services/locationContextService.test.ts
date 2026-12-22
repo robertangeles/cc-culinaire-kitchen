@@ -151,12 +151,13 @@ describe("locationContextService", () => {
       const storeLocations = await import("./storeLocationService.js");
       (storeLocations.getUserStoreLocations as any).mockResolvedValue([
         { storeLocationId: "org1-loc", organisationId: 1, locationName: "A", classification: "kitchen", colorAccent: null, photoPath: null },
-        { storeLocationId: "org2-loc", organisationId: 2, locationName: "B", classification: "kitchen", colorAccent: null, photoPath: null },
       ]);
 
       const { getUserLocationContext } = await import("./locationContextService.js");
       const ctx = await getUserLocationContext(1);
 
+      // The organisation filter runs in the query. organisation.tenant.integration.test.ts proves it on a database.
+      expect(storeLocations.getUserStoreLocations).toHaveBeenCalledWith(1, 1);
       expect(ctx.locations.map((l) => l.storeLocationId)).toEqual(["org1-loc"]);
     });
   });

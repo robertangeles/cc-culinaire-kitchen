@@ -90,9 +90,7 @@ export async function getUserLocationContext(
     }));
   } else {
     // Staff sees only assigned locations
-    const assigned = (await getUserStoreLocations(userId)).filter(
-      (loc) => loc.organisationId === primaryOrgId,
-    );
+    const assigned = await getUserStoreLocations(userId, primaryOrgId);
     locations = assigned.map((loc) => ({
       storeLocationId: loc.storeLocationId,
       organisationId: loc.organisationId,

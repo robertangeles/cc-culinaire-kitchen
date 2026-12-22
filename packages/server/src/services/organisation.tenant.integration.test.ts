@@ -23,12 +23,13 @@ import { getMembership } from "./organisationService.js";
 import { getUserLocationContext } from "./locationContextService.js";
 import { createStoreLocation } from "./storeLocationService.js";
 import * as s from "../db/schema.js";
-import { handleGetMyOrganisation } from "../controllers/organisationController.js";
+import { handleGetMembers, handleGetMyOrganisation } from "../controllers/organisationController.js";
 import {
   handleGetStoreLocation,
   handleJoinStoreLocation,
   handleSwitchLocation,
   handleUpdateModulePreference,
+  handleUpdateStoreLocation,
 } from "../controllers/storeLocationController.js";
 
 /**
@@ -484,6 +485,34 @@ describe.skipIf(process.env.TENANT_IT !== "1")("current membership (real DB)", (
     expect((await call(handleGetMyOrganisation, id)).body.organisation).toBeNull();
     expect(await getUserLocationContext(id)).toMatchObject(denied);
     expect((await getMembership(id, primary))?.role).toBe("admin");
+    // An exact target that does not exist gives no membership, no member list and no role change.
+    const target = { id: "2000000000", userId: String(id) };
+    expect((await call(handleGetMembers, id, target)).status).toBe(404);
+    expect((await call(handleUpdateMemberRole, id, target, { role: "member" })).status).toBe(403);
+    // The same account still administers its existing second organisation.
+    expect((await call(handleGetMembers, id, { id: String(primary) })).status).toBe(200);
+  });
+
+  it("reads venue details for an edit only after the admin check", async () => {
+    const [venue] = await db.select().from(s.storeLocation).where(eq(s.storeLocation.organisationId, primary));
+    const edit = (id: number) => call(handleUpdateStoreLocation, id, { id: venue.storeLocationId }, { colorAccent: "#000000" });
+    const member = await actor([[primary, "member"]]);
+    expect(await readsProtected(async () => expect((await edit(member)).status).toBe(403))).toBe(false);
+    const admin = await actor([[primary, "admin"]]);
+    expect(await readsProtected(async () => expect((await edit(admin)).status).toBe(200))).toBe(true);
+  });
+
+  it("gives a member only the primary organisation's assigned venues, without reading their addresses", async () => {
+    const [own] = await db.select().from(s.storeLocation).where(eq(s.storeLocation.organisationId, primary));
+    const foreign = await createStoreLocation(other, { locationName: `${tag}-other` }, users[0]);
+    const id = await actor([[primary, "member"]]);
+    for (const { storeLocationId } of [own, foreign]) await db.insert(s.userStoreLocation).values({ userId: id, storeLocationId });
+    expect(
+      await readsProtected(async () =>
+        expect((await getUserLocationContext(id)).locations).toMatchObject([{ storeLocationId: own.storeLocationId, locationName: tag }]),
+      ),
+    ).toBe(false);
+    await db.delete(s.userStoreLocation).where(eq(s.userStoreLocation.userId, id));
   });
 
   it("denies every account that is not active, on the next decision", async () => {
