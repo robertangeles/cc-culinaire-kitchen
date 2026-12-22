@@ -29,6 +29,8 @@ export interface OrdersCtx {
   /** The account or location has gone: every list stops asking and storing. */
   retire(): void;
   revive(): void;
+  /** False from the token clear of the sign-in these were made for. */
+  signedIn(): boolean;
 }
 
 export function createOrders({ api, kv, user, locationId, now }: { api: OrdersApi; kv: KvStore; user: AuthUser; locationId: string; now: () => string }): OrdersCtx {
@@ -51,6 +53,7 @@ export function createOrders({ api, kv, user, locationId, now }: { api: OrdersAp
   return {
     api,
     rights,
+    signedIn,
     list(filter) {
       let list = lists.get(filter);
       if (!list) lists.set(filter, (list = orders(filter, FILTERS.find((f) => f.label === filter)!.statuses)));

@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import type { AuthUser } from "../api/auth";
+import { onSignInEnded } from "../auth/signInLease";
 import { client } from "../runtime/appContext";
 import { sqliteKv } from "../storage/kv";
 import type { CachedList } from "./cachedList";
@@ -22,7 +23,9 @@ export function OrdersProvider({ user, locationId, children }: { user: AuthUser;
     ctx.revive();
     return () => ctx.retire();
   }, [ctx]);
-  return <OrdersContext.Provider value={ctx}>{children}</OrdersContext.Provider>;
+  // The token clear comes before the session catches up. Every order screen comes down with it, with any row it copied.
+  const signedIn = useSyncExternalStore(onSignInEnded, ctx.signedIn);
+  return <OrdersContext.Provider value={ctx}>{signedIn ? children : null}</OrdersContext.Provider>;
 }
 
 /** Test seam: the screens on a set of orders the test made. */

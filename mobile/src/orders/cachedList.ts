@@ -34,6 +34,8 @@ const unreachable = (err: unknown) => err instanceof ApiError && (err.code === "
 
 export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, message, now, signedIn = () => true }: CachedListDeps<T>) {
   let snapshot: ListSnapshot<T> = { phase: "loading", items: [], savedAt: null, error: null, hasMore: false, loadingMore: false };
+  // What a reader gets once the sign-in has ended: the rows belonged to it.
+  const blank = snapshot;
   const listeners = new Set<() => void>();
   // A newer refresh wins over a slower older one.
   let generation = 0;
@@ -93,7 +95,7 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    getSnapshot: () => snapshot,
+    getSnapshot: () => (signedIn() ? snapshot : blank),
     refresh,
     retire() {
       retired = true;

@@ -5,10 +5,18 @@
 
 let ends = 0;
 let open = true;
+const watchers = new Set<() => void>();
 
 export function signInEnded(): void {
   ends++;
   open = false;
+  watchers.forEach((w) => w());
+}
+
+/** Told at each end, so a screen that is still up can take down what it shows. */
+export function onSignInEnded(watcher: () => void): () => void {
+  watchers.add(watcher);
+  return () => void watchers.delete(watcher);
 }
 
 export function signInStarted(): void {

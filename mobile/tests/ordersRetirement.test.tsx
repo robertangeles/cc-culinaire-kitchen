@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /** Every cached orders list stops with its owner: at the provider's cleanup, and at the token clear before it. Made-up rows, a fake request and fake stores. */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { useSyncExternalStore } from "react";
-import { render, act, cleanup } from "@testing-library/react";
+import { useSyncExternalStore, type ReactNode } from "react";
+import { render, screen, act, cleanup } from "@testing-library/react";
 import { createAuthApi } from "../src/api/auth";
 import { ApiError, type ApiClient } from "../src/api/client";
 import { createSecureTokenStore } from "../src/auth/secureTokenStore";
@@ -11,12 +11,18 @@ import type { CachedList } from "../src/orders/cachedList";
 import type { OrdersCtx } from "../src/orders/orders";
 import { OrdersProvider, useOrders } from "../src/orders/OrdersProvider";
 import { FILTERS } from "../src/orders/orderView";
-import { admin } from "./ordersHarness";
+import { LockContextProvider } from "../src/lock/LockProvider";
+import { admin, confirm, discrepancy, order } from "./ordersHarness";
+import { returnToScreen, searchParams } from "../testing/mocks";
+import Orders from "../app/(app)/(orders)/index";
+import CreditNoteEntry from "../app/(app)/(orders)/credit-note-entry";
+import Suppliers from "../app/(app)/(orders)/suppliers";
 
 const request = vi.hoisted(() => vi.fn());
 const stored = vi.hoisted(() => new Map<string, string>());
 const kv = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), delete: vi.fn() }));
-vi.mock("../src/runtime/appContext", () => ({ useSession: () => null, session: {}, client: { request } }));
+const shown = vi.hoisted(() => ({ session: null as unknown }));
+vi.mock("../src/runtime/appContext", () => ({ useSession: () => shown.session, session: {}, client: { request } }));
 vi.mock("../src/storage/kv", () => ({ sqliteKv: kv }));
 vi.mock("expo-secure-store", () => ({ getItemAsync: async () => "made-up", setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
 
@@ -145,11 +151,11 @@ describe.each(lists)("%s", (_name, pages, pick) => {
 // The real session and token store. The saved-user cleanup is held, so the session still says "ready" and the screens stay up.
 const location = { storeLocationId: "L1", locationName: "Main" };
 
-async function signedIn() {
+async function signedIn(screens?: ReactNode, replies: (path: string) => unknown = () => reply) {
   const answer = async (_method: string, path: string): Promise<unknown> => {
     if (path === "/api/auth/login") return { user: admin, tokens: { accessToken: "a", refreshToken: "r" } };
     if (path === "/api/users/location-context") return { locations: [location], selectedLocationId: "L1" };
-    return reply;
+    return replies(path);
   };
   request.mockImplementation(answer);
   const tokenStore = createSecureTokenStore();
@@ -163,14 +169,17 @@ async function signedIn() {
   let ctx: OrdersCtx | undefined;
   const Probe = () => ((ctx = useOrders()), null);
   const App = () => {
-    const { state } = useSyncExternalStore(session.subscribe, session.getSnapshot);
+    const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
+    const { state } = snapshot;
+    shown.session = snapshot;
     return state.phase === "ready" ? (
       <OrdersProvider user={state.user} locationId={state.location.storeLocationId}>
         <Probe />
+        {screens}
       </OrdersProvider>
     ) : null;
   };
-  render(<App />);
+  render(<App />, { wrapper: ({ children }) => <LockContextProvider value={{ confirm }}>{children}</LockContextProvider> });
   return { session, tokenStore, cleanupHeld, ctx: () => ctx! };
 }
 
@@ -197,8 +206,9 @@ describe.each(lists)("%s, while the sign-in is ending", (_name, pages, pick) => 
     const third = pick(mount().ctx());
     request.mockReturnValueOnce(more.promise).mockReturnValueOnce(refused.promise).mockReturnValueOnce(offline.promise);
     const runs = [pages ? list.loadMore() : list.refresh(), other.refresh(), third.refresh()];
-    const before = list.getSnapshot();
     await act(async () => endings[how](s));
+    const published = vi.fn();
+    [list, idle, other, third].forEach((l) => l.subscribe(published));
     expect(s.session.getSnapshot().state.phase).toBe("ready");
     [request, kv.get, kv.set, kv.delete].forEach((f) => f.mockClear());
 
@@ -210,17 +220,42 @@ describe.each(lists)("%s, while the sign-in is ending", (_name, pages, pick) => 
     });
     await act(async () => list.refresh());
     await act(async () => idle.loadMore());
-    // A tab first opened now gets a new context: it must be dead from the start.
-    const opened = pick(mount().ctx());
-    await act(async () => opened.refresh());
+    // A tab first opened now shows no screen at all.
+    expect(mount().ctx()).toBeUndefined();
 
-    // The new tab restores its draft, which is not a cached list and is not this change's to stop.
+    // The new tab's provider restores its draft, which is not a cached list and is not this change's to stop.
     const read = kv.get.mock.calls.filter(([k]) => !String(k).startsWith("orders.draft."));
     expect([request.mock.calls.length, read.length, kv.set.mock.calls.length, kv.delete.mock.calls.length]).toEqual([0, 0, 0, 0]);
-    expect(list.getSnapshot().items).toEqual(before.items);
+    expect(published).not.toHaveBeenCalled();
+    [list, idle].forEach((l) => expect(l.getSnapshot()).toMatchObject({ phase: "loading", items: [], hasMore: false }));
     expect(list.lease()()).toBe(false);
     s.cleanupHeld.ok();
   });
+});
+
+// The real screens, with rows on them while the saved-user cleanup is held.
+const replyFor = (path: string) =>
+  path.includes("discrepanc") ? [discrepancy()] : path.includes("supplier") ? [{ supplierId: "s1", supplierName: "Fresh Farms" }] : [order()];
+
+it.each([
+  ["the orders list", <Orders key="o" />, /PO-100/],
+  ["the supplier list", <Suppliers key="s" />, /Fresh Farms/],
+  ["a credit note holding its own copy of a row", <CreditNoteEntry key="c" />, /Flour/],
+])("%s leaves the screen at the token clear", async (_name, screens, row) => {
+  searchParams.current = { discrepancyId: "d1" };
+  const s = await signedIn(screens, replyFor);
+  expect((await screen.findAllByText(row)).length).toBeGreaterThan(0);
+  await act(async () => s.ctx().approvals.refresh());
+  expect(s.ctx().known("P1")).toBeDefined();
+  await act(async () => endings["sign-out"](s));
+  expect(s.session.getSnapshot().state.phase).toBe("ready");
+  // Coming back to the tab while the cleanup is still held asks and shows nothing.
+  request.mockClear();
+  await act(async () => returnToScreen());
+  expect(request).not.toHaveBeenCalled();
+  expect(screen.queryAllByText(row)).toEqual([]);
+  expect(s.ctx().known("P1")).toBeUndefined();
+  s.cleanupHeld.ok();
 });
 
 it("the next sign-in keeps and reads its lists again", async () => {
