@@ -142,6 +142,24 @@ test('main: one status to review/classify: success untriggered, pending triggere
   }
 });
 
+test('main: no PR-controlled filename reaches the runner log or the status description', async () => {
+  // A newline followed by "::" would start a workflow command on stdout.
+  const hostile = '.github/zz\n::error::zz';
+  const files = [
+    f(hostile, ['+token'], { status: 'weird', additions: 9, deletions: 9 }),
+    { filename: `auth/${hostile}`, previous_filename: hostile, status: 'copied' },
+    { filename: hostile, status: 'renamed' },
+  ];
+  console.log.mock.resetCalls();
+  const g = fakeGithub({ cmp: { ...compare(files), status: 'zz\n::error::zz' } });
+  await main(ENV);
+  const out = console.log.mock.calls.map((c) => c.arguments.join(' '));
+  assert.equal(g.posts[0].state, 'pending');
+  assert.ok(out.length > 1);
+  assert.doesNotMatch([...out, g.posts[0].description].join('|'), /zz|::/);
+  assert.equal(out.some((l) => l.includes('\n')), false);
+});
+
 test('main: a success names the published base and head, and no request touches a reviewer verdict', async () => {
   const g = fakeGithub();
   await main(ENV);

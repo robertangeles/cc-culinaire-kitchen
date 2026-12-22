@@ -69,12 +69,14 @@ export function walkPatch(patch) {
 export function checkCompare(cmp, head) {
   const reasons = [];
   if (!/^[0-9a-f]{40}$/.test(cmp?.merge_base_commit?.sha ?? '')) reasons.push('merge base not reported (fail closed)');
-  if (!['ahead', 'diverged'].includes(cmp?.status) || !(cmp?.ahead_by >= 1)) reasons.push(`comparison status ${cmp?.status} (fail closed)`);
+  if (!['ahead', 'diverged'].includes(cmp?.status) || !(cmp?.ahead_by >= 1)) reasons.push('comparison status is not ahead or diverged (fail closed)');
   if (cmp?.commits?.length !== cmp?.total_commits || cmp?.commits?.at(-1)?.sha !== head) reasons.push('head commit not confirmed (fail closed)');
   return reasons;
 }
 
-/** files: compare API entries [{filename, previous_filename?, status, patch?}] -> {triggered, reasons} */
+/** files: compare API entries [{filename, previous_filename?, status, patch?}] -> {triggered, reasons}
+ * Reasons are fixed text. A PR controls filenames, and reasons go to stdout, which the runner reads
+ * for workflow commands. */
 export function classify(files) {
   const reasons = [];
   if (!Array.isArray(files) || files.length === 0) {
@@ -90,24 +92,24 @@ export function classify(files) {
     }
     const prev = f.previous_filename;
     if (['renamed', 'copied'].includes(f.status) && (!gitPath(prev) || prev === name)) {
-      reasons.push(`${name}: ${f.status} without a valid previous path (fail closed)`);
+      reasons.push('renamed or copied without a valid previous path (fail closed)');
     }
     const paths = typeof prev === 'string' && prev !== '' ? [name, prev] : [name];
     for (const p of paths) {
-      for (const [re, why] of TRIGGER_PATHS) if (re.test(p)) reasons.push(`${p}: ${why}`);
-      if (!SAFE_PATHS.some((re) => re.test(p))) reasons.push(`${p}: not on the safe list`);
+      for (const [re, why] of TRIGGER_PATHS) if (re.test(p)) reasons.push(why);
+      if (!SAFE_PATHS.some((re) => re.test(p))) reasons.push('path not on the safe list');
     }
-    if (!FILE_STATUS.includes(f.status)) reasons.push(`${name}: unknown file status (fail closed)`);
+    if (!FILE_STATUS.includes(f.status)) reasons.push('unknown file status (fail closed)');
     // Added and removed totals are checked apart. Removed lines are inspected too.
     const walk = typeof f.patch === 'string' ? walkPatch(f.patch) : null;
     if (!walk) {
-      reasons.push(`${name}: no valid diff (fail closed)`);
+      reasons.push('no valid diff (fail closed)');
       continue;
     }
-    if (walk.added.length !== f.additions) reasons.push(`${name}: added lines do not match the reported count (fail closed)`);
-    if (walk.removed.length !== f.deletions) reasons.push(`${name}: removed lines do not match the reported count (fail closed)`);
+    if (walk.added.length !== f.additions) reasons.push('added lines do not match the reported count (fail closed)');
+    if (walk.removed.length !== f.deletions) reasons.push('removed lines do not match the reported count (fail closed)');
     if ([...walk.added, ...walk.removed].some((l) => TRIGGER_CONTENT.test(l))) {
-      reasons.push(`${name}: added or removed line matches a trigger term`);
+      reasons.push('added or removed line matches a trigger term');
     }
   }
   const unique = [...new Set(reasons)];
