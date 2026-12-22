@@ -4,6 +4,12 @@ import type { TokenStore, Tokens } from "../api/client";
 const ACCESS = "culinaire.accessToken";
 const REFRESH = "culinaire.refreshToken";
 
+/** Waits for both keys even when one fails, so the next write cannot be overtaken by the slower one. Then reports the failure. */
+async function both(writes: Promise<void>[]): Promise<void> {
+  const failed = (await Promise.allSettled(writes)).find((w) => w.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
 /** Tokens live in the Keychain (iOS) or Keystore (Android), never in plain storage. */
 export function createSecureTokenStore(): TokenStore {
   return {
@@ -12,10 +18,10 @@ export function createSecureTokenStore(): TokenStore {
       return accessToken && refreshToken ? { accessToken, refreshToken } : null;
     },
     async save(tokens: Tokens) {
-      await Promise.all([SecureStore.setItemAsync(ACCESS, tokens.accessToken), SecureStore.setItemAsync(REFRESH, tokens.refreshToken)]);
+      await both([SecureStore.setItemAsync(ACCESS, tokens.accessToken), SecureStore.setItemAsync(REFRESH, tokens.refreshToken)]);
     },
     async clear() {
-      await Promise.all([SecureStore.deleteItemAsync(ACCESS), SecureStore.deleteItemAsync(REFRESH)]);
+      await both([SecureStore.deleteItemAsync(ACCESS), SecureStore.deleteItemAsync(REFRESH)]);
     },
   };
 }

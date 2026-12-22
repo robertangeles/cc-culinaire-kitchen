@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { fetch as streamingFetch } from "expo/fetch";
-import { createApiClient } from "../api/client";
+import { createApiClient, trackSignIns } from "../api/client";
 import { createAuthApi } from "../api/auth";
 import { createAccountApi, type AppleProof } from "../api/account";
 import { createLegalApi } from "../legal/legalApi";
@@ -17,7 +17,7 @@ import { appleCredential, appleEnabled } from "../auth/appleSignIn";
 import { apiBaseUrl, appVersion, googleEnabled } from "../config";
 
 // One of each for the whole app. The client's "session ended" callback reaches the session through this binding.
-export const tokenStore = createSecureTokenStore();
+export const tokenStore = trackSignIns(createSecureTokenStore());
 // eslint-disable-next-line prefer-const -- assigned after the client that calls into it
 let session: Session;
 // The built-in fetch buffers a whole response; `expo/fetch` hands the body over as it arrives (chat answers stream).
