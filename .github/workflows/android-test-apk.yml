@@ -1,0 +1,68 @@
+name: Android test APK
+
+# Compile check: builds a standalone release APK of the phone app. No EAS account, no secrets.
+# The server is fixed to a host that cannot resolve. A real candidate is built by a private route.
+# The APK is signed with the Expo template's debug key, so it is for testing only and never for a store.
+# It is not uploaded anywhere yet: this repository is public, and an artifact would be downloadable
+# by any signed-in GitHub user.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/android-test-apk.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: Build Android test APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI: "1"
+      EXPO_PUBLIC_BENCH: "on"
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 10.31.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @culinaire/shared build
+
+      - name: Generate the Android project
+        working-directory: mobile
+        run: npx --no-install expo prebuild --platform android --no-install
+
+      # The API is fixed to https://api.invalid. That host cannot resolve, so this build can never reach live data.
+      # It is set here, in parts, because GitHub logs env values and script text. The last line fails the build
+      # if the app bundle does not hold the address, and prints nothing.
+      - name: Build the release APK
+        working-directory: mobile/android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          EXPO_PUBLIC_API_URL="$(printf '%s://%s.%s' https api invalid)"
+          export EXPO_PUBLIC_API_URL
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+          unzip -p app/build/outputs/apk/release/app-release.apk assets/index.android.bundle | grep -qaF "$EXPO_PUBLIC_API_URL"
+
+      - name: Record commit and checksum
+        run: |
+          apk=mobile/android/app/build/outputs/apk/release/app-release.apk
+          echo "commit=$(git rev-parse HEAD)"
+          echo "node=$(node -v) pnpm=$(pnpm -v)"
+          "$JAVA_HOME_17_X64/bin/java" -version
+          ls -l "$apk"
+          sha256sum "$apk"
