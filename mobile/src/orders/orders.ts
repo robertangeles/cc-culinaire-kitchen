@@ -2,6 +2,7 @@
 
 import { CreditNoteListSchema, DiscrepancyListSchema, OrderListSchema, SuggestionBlockListSchema, SupplierListSchema, type CreditNote, type Discrepancy, type OrderSummary, type SuggestionBlock, type SupplierOption } from "@culinaire/shared/schemas/purchasing";
 import type { AuthUser } from "../api/auth";
+import { signInLease } from "../auth/signInLease";
 import type { KvStore } from "../storage/kv";
 import { newUuid } from "../outbox/uuid";
 import { createCachedList, type CachedList } from "./cachedList";
@@ -29,8 +30,10 @@ export interface OrdersCtx {
 
 export function createOrders({ api, kv, user, locationId, now }: { api: OrdersApi; kv: KvStore; user: AuthUser; locationId: string; now: () => string }): OrdersCtx {
   const rights = orderRights(user);
+  // The sign-in these lists belong to. It ends at the token clear, while the screens can still be up.
+  const signedIn = signInLease();
   const orders = (name: string, statuses: readonly string[]) =>
-    createCachedList<OrderSummary>({ kv, key: `orders.${user.userId}.${locationId}.${name}`, fetch: (offset) => api.list(locationId, statuses, offset), schema: OrderListSchema, id: (o) => o.poId, pageSize: PAGE, message: loadMessage, now });
+    createCachedList<OrderSummary>({ signedIn, kv, key: `orders.${user.userId}.${locationId}.${name}`, fetch: (offset) => api.list(locationId, statuses, offset), schema: OrderListSchema, id: (o) => o.poId, pageSize: PAGE, message: loadMessage, now });
   const lists = new Map<FilterLabel, CachedList<OrderSummary>>();
   const approvals = orders("approvals", PENDING);
   return {
@@ -43,10 +46,10 @@ export function createOrders({ api, kv, user, locationId, now }: { api: OrdersAp
     },
     approvals,
     // Credit notes are the organisation's, whatever the location.
-    discrepancies: createCachedList<Discrepancy>({ kv, key: `orders.${user.userId}.discrepancies`, fetch: (offset) => api.discrepancies(offset), schema: DiscrepancyListSchema, id: (d) => d.discrepancyId, pageSize: PAGE, message: loadMessage, now }),
-    credits: createCachedList<CreditNote>({ kv, key: `orders.${user.userId}.credits`, fetch: () => api.creditNotes(), schema: CreditNoteListSchema, id: (n) => n.creditNoteId, pageSize: Infinity, message: loadMessage, now }),
-    suppliers: createCachedList<SupplierOption>({ kv, key: `orders.${user.userId}.suppliers`, fetch: () => api.suppliers(), schema: SupplierListSchema, id: (s) => s.supplierId, pageSize: Infinity, message: loadMessage, now }),
-    suggestions: createCachedList<SuggestionBlock>({ kv, key: `orders.${user.userId}.${locationId}.suggestions`, fetch: () => api.suggestions(locationId), schema: SuggestionBlockListSchema, id: (b) => b.supplierId ?? "", pageSize: Infinity, message: loadMessage, now }),
+    discrepancies: createCachedList<Discrepancy>({ signedIn, kv, key: `orders.${user.userId}.discrepancies`, fetch: (offset) => api.discrepancies(offset), schema: DiscrepancyListSchema, id: (d) => d.discrepancyId, pageSize: PAGE, message: loadMessage, now }),
+    credits: createCachedList<CreditNote>({ signedIn, kv, key: `orders.${user.userId}.credits`, fetch: () => api.creditNotes(), schema: CreditNoteListSchema, id: (n) => n.creditNoteId, pageSize: Infinity, message: loadMessage, now }),
+    suppliers: createCachedList<SupplierOption>({ signedIn, kv, key: `orders.${user.userId}.suppliers`, fetch: () => api.suppliers(), schema: SupplierListSchema, id: (s) => s.supplierId, pageSize: Infinity, message: loadMessage, now }),
+    suggestions: createCachedList<SuggestionBlock>({ signedIn, kv, key: `orders.${user.userId}.${locationId}.suggestions`, fetch: () => api.suggestions(locationId), schema: SuggestionBlockListSchema, id: (b) => b.supplierId ?? "", pageSize: Infinity, message: loadMessage, now }),
     draft: createDraftStore({ api, kv, key: `orders.draft.${user.userId}.${locationId}`, locationId, newId: newUuid, guidesAllowed: rights.draft }),
     editDraft: (poId) => createDraftStore({ api, kv, key: "", locationId, newId: newUuid, guidesAllowed: rights.draft, editing: poId }),
     known(poId) {

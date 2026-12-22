@@ -1,5 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import type { TokenStore, Tokens } from "../api/client";
+import { signInEnded, signInStarted } from "./signInLease";
 
 const ACCESS = "culinaire.accessToken";
 const REFRESH = "culinaire.refreshToken";
@@ -13,8 +14,11 @@ export function createSecureTokenStore(): TokenStore {
     },
     async save(tokens: Tokens) {
       await Promise.all([SecureStore.setItemAsync(ACCESS, tokens.accessToken), SecureStore.setItemAsync(REFRESH, tokens.refreshToken)]);
+      signInStarted();
     },
     async clear() {
+      // Before the delete: a sign-out that fails half way must not leave the old data readable.
+      signInEnded();
       await Promise.all([SecureStore.deleteItemAsync(ACCESS), SecureStore.deleteItemAsync(REFRESH)]);
     },
   };
