@@ -31,7 +31,7 @@ const signedInUserId = () => {
   return s.phase === "ready" ? s.user.userId : null;
 };
 /** Push on this phone: off until the person turns it on (the inbox or Notification settings); see `src/notifications/push.ts`. */
-export const push = createPush({ native: nativePush, api: notificationsApi, kv: sqliteKv, getUserId: signedInUserId });
+export const push = createPush({ native: nativePush, api: notificationsApi, kv: sqliteKv, getUserId: signedInUserId, lease: () => tokenStore.lease() });
 /** Opens Apple's sign-in sheet for a fresh credential, to confirm deleting an Apple-linked account (null when the sheet is closed). */
 export const appleProof: (() => Promise<AppleProof | null>) | undefined = appleEnabled
   ? async () => {

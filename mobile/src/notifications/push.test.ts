@@ -16,7 +16,7 @@ function setup(over: { permission?: Permission; afterAsk?: Permission; token?: (
   const kvMap = new Map<string, string>();
   const kv: KvStore = { get: async (k) => kvMap.get(k) ?? null, set: async (k, v) => void kvMap.set(k, v), delete: async (k) => void kvMap.delete(k) };
   const user = { current: 7 as number | null };
-  const push = createPush({ native, api, kv, getUserId: () => user.current });
+  const push = createPush({ native, api, kv, getUserId: () => user.current, lease: () => () => true });
   return { push, native, api, kvMap, user };
 }
 

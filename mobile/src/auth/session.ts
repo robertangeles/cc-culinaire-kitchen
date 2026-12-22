@@ -79,12 +79,14 @@ export function createSession({ api, hasTokens, snapshots, googleIdToken, appleC
     listeners.forEach((l) => l());
   }
 
+  let latest = 0; // only the newest request ends "busy": an old sign-out finishing late leaves a newer sign-in's alone
   async function run(work: () => Promise<void>) {
+    const mine = ++latest;
     set({ busy: true });
     try {
       await work();
     } finally {
-      set({ busy: false });
+      if (mine === latest) set({ busy: false });
     }
   }
 
