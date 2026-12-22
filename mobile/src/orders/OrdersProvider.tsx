@@ -19,8 +19,8 @@ export function OrdersProvider({ user, locationId, children }: { user: AuthUser;
   }, [ctx]);
   // Layout effects run before any screen's effect, so a list is live again before a screen reads it.
   useLayoutEffect(() => {
-    ctx.suppliers.revive();
-    return () => ctx.suppliers.retire();
+    ctx.revive();
+    return () => ctx.retire();
   }, [ctx]);
   return <OrdersContext.Provider value={ctx}>{children}</OrdersContext.Provider>;
 }

@@ -103,7 +103,7 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
       retired = false;
     },
     async loadMore(): Promise<void> {
-      if (!snapshot.hasMore || snapshot.loadingMore) return;
+      if (retired || !snapshot.hasMore || snapshot.loadingMore) return;
       const mine = ++generation;
       set({ loadingMore: true, error: null });
       try {

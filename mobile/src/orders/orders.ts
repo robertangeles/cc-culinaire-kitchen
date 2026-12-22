@@ -25,12 +25,24 @@ export interface OrdersCtx {
   editDraft(poId: string): DraftStore;
   /** The row a list last had for an order: some fields are sent only there. */
   known(poId: string): OrderSummary | undefined;
+  /** The account or location has gone: every list stops asking and storing. */
+  retire(): void;
+  revive(): void;
 }
 
 export function createOrders({ api, kv, user, locationId, now }: { api: OrdersApi; kv: KvStore; user: AuthUser; locationId: string; now: () => string }): OrdersCtx {
   const rights = orderRights(user);
+  // Every list made here, so leaving the account or location stops them all, including one first asked for afterwards.
+  const made: CachedList<unknown>[] = [];
+  let retired = false;
+  const cached = <T,>(deps: Omit<Parameters<typeof createCachedList<T>>[0], "kv" | "message" | "now">) => {
+    const list = createCachedList<T>({ ...deps, kv, message: loadMessage, now });
+    if (retired) list.retire();
+    made.push(list);
+    return list;
+  };
   const orders = (name: string, statuses: readonly string[]) =>
-    createCachedList<OrderSummary>({ kv, key: `orders.${user.userId}.${locationId}.${name}`, fetch: (offset) => api.list(locationId, statuses, offset), schema: OrderListSchema, id: (o) => o.poId, pageSize: PAGE, message: loadMessage, now });
+    cached<OrderSummary>({ key: `orders.${user.userId}.${locationId}.${name}`, fetch: (offset) => api.list(locationId, statuses, offset), schema: OrderListSchema, id: (o) => o.poId, pageSize: PAGE });
   const lists = new Map<FilterLabel, CachedList<OrderSummary>>();
   const approvals = orders("approvals", PENDING);
   return {
@@ -43,14 +55,22 @@ export function createOrders({ api, kv, user, locationId, now }: { api: OrdersAp
     },
     approvals,
     // Credit notes are the organisation's, whatever the location.
-    discrepancies: createCachedList<Discrepancy>({ kv, key: `orders.${user.userId}.discrepancies`, fetch: (offset) => api.discrepancies(offset), schema: DiscrepancyListSchema, id: (d) => d.discrepancyId, pageSize: PAGE, message: loadMessage, now }),
-    credits: createCachedList<CreditNote>({ kv, key: `orders.${user.userId}.credits`, fetch: () => api.creditNotes(), schema: CreditNoteListSchema, id: (n) => n.creditNoteId, pageSize: Infinity, message: loadMessage, now }),
-    suppliers: createCachedList<SupplierOption>({ kv, key: `orders.${user.userId}.suppliers`, fetch: () => api.suppliers(), schema: SupplierListSchema, id: (s) => s.supplierId, pageSize: Infinity, message: loadMessage, now }),
-    suggestions: createCachedList<SuggestionBlock>({ kv, key: `orders.${user.userId}.${locationId}.suggestions`, fetch: () => api.suggestions(locationId), schema: SuggestionBlockListSchema, id: (b) => b.supplierId ?? "", pageSize: Infinity, message: loadMessage, now }),
+    discrepancies: cached<Discrepancy>({ key: `orders.${user.userId}.discrepancies`, fetch: (offset) => api.discrepancies(offset), schema: DiscrepancyListSchema, id: (d) => d.discrepancyId, pageSize: PAGE }),
+    credits: cached<CreditNote>({ key: `orders.${user.userId}.credits`, fetch: () => api.creditNotes(), schema: CreditNoteListSchema, id: (n) => n.creditNoteId, pageSize: Infinity }),
+    suppliers: cached<SupplierOption>({ key: `orders.${user.userId}.suppliers`, fetch: () => api.suppliers(), schema: SupplierListSchema, id: (s) => s.supplierId, pageSize: Infinity }),
+    suggestions: cached<SuggestionBlock>({ key: `orders.${user.userId}.${locationId}.suggestions`, fetch: () => api.suggestions(locationId), schema: SuggestionBlockListSchema, id: (b) => b.supplierId ?? "", pageSize: Infinity }),
     draft: createDraftStore({ api, kv, key: `orders.draft.${user.userId}.${locationId}`, locationId, newId: newUuid, guidesAllowed: rights.draft }),
     editDraft: (poId) => createDraftStore({ api, kv, key: "", locationId, newId: newUuid, guidesAllowed: rights.draft, editing: poId }),
     known(poId) {
       return [approvals, ...lists.values()].flatMap((l) => l.getSnapshot().items).find((o) => o.poId === poId);
+    },
+    retire() {
+      retired = true;
+      made.forEach((l) => l.retire());
+    },
+    revive() {
+      retired = false;
+      made.forEach((l) => l.revive());
     },
   };
 }
