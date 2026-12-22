@@ -1,0 +1,63 @@
+name: Android test APK
+
+# Builds a standalone, installable release APK of the phone app. No EAS account, no secrets.
+# The APK is signed with the Expo template's debug key, so it is for testing only and never for a store.
+# It is not uploaded anywhere yet: this repository is public, and an artifact would be downloadable
+# by any signed-in GitHub user.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/android-test-apk.yml
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: HTTPS address of the server the app talks to
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: Build Android test APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI: "1"
+      # The placeholder host cannot resolve, so a pull request build can never reach live data.
+      EXPO_PUBLIC_API_URL: ${{ inputs.api_url || 'https://api.invalid' }}
+      EXPO_PUBLIC_BENCH: "on"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.31.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @culinaire/shared build
+
+      - name: Generate the Android project
+        working-directory: mobile
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build the release APK
+        working-directory: mobile/android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+
+      - name: Record commit and checksum
+        run: |
+          apk=mobile/android/app/build/outputs/apk/release/app-release.apk
+          echo "commit=$(git rev-parse HEAD) server=$EXPO_PUBLIC_API_URL"
+          ls -l "$apk"
+          sha256sum "$apk"
