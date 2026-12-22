@@ -18,6 +18,7 @@ import {
 } from "../db/schema.js";
 import type { NotificationType } from "@culinaire/shared/schemas/push";
 import { sendDirectEmail } from "./emailService.js";
+import { failureMeta } from "../utils/safeFailureLog.js";
 import type { DbOrTx } from "./auditService.js";
 import pino from "pino";
 
@@ -108,12 +109,12 @@ export async function sendEmailNotification(
 
   if (!result.sent) {
     logger.error(
-      { notificationId: row.notificationId, error: result.error },
+      failureMeta("send_email_notification", result.error),
       "Email notification failed",
     );
   } else {
     logger.info(
-      { notificationId: row.notificationId, type: params.type },
+      { operation: "send_email_notification", type: params.type },
       "Email notification sent",
     );
   }

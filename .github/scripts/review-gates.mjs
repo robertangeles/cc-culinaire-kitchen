@@ -1,7 +1,7 @@
 // Review gates: posts one ADVISORY status, review/classify, on the exact head SHA of a pull
 // request. success "no trigger" only when the evidence is complete and EVERY changed file is
-// safe. Anything else is pending with the first reason. Runs from the base branch
-// (pull_request_target) so a PR cannot edit the rules that judge it. Never checks out PR code.
+// safe. Anything else is pending with the first reason. Runs from main
+// (workflow_run) so a PR cannot edit the rules that judge it. Never checks out PR code.
 //
 // QA and Security own review/qa and review/security. This script never reads or writes them.
 // Security reads review/classify and the file list, then posts its own verdict. review/classify
@@ -69,12 +69,14 @@ export function walkPatch(patch) {
 export function checkCompare(cmp, head) {
   const reasons = [];
   if (!/^[0-9a-f]{40}$/.test(cmp?.merge_base_commit?.sha ?? '')) reasons.push('merge base not reported (fail closed)');
-  if (!['ahead', 'diverged'].includes(cmp?.status) || !(cmp?.ahead_by >= 1)) reasons.push(`comparison status ${cmp?.status} (fail closed)`);
+  if (!['ahead', 'diverged'].includes(cmp?.status) || !(cmp?.ahead_by >= 1)) reasons.push('comparison status is not ahead or diverged (fail closed)');
   if (cmp?.commits?.length !== cmp?.total_commits || cmp?.commits?.at(-1)?.sha !== head) reasons.push('head commit not confirmed (fail closed)');
   return reasons;
 }
 
-/** files: compare API entries [{filename, previous_filename?, status, patch?}] -> {triggered, reasons} */
+/** files: compare API entries [{filename, previous_filename?, status, patch?}] -> {triggered, reasons}
+ * Reasons are fixed text. A PR controls filenames, and reasons go to stdout, which the runner reads
+ * for workflow commands. */
 export function classify(files) {
   const reasons = [];
   if (!Array.isArray(files) || files.length === 0) {
@@ -90,24 +92,24 @@ export function classify(files) {
     }
     const prev = f.previous_filename;
     if (['renamed', 'copied'].includes(f.status) && (!gitPath(prev) || prev === name)) {
-      reasons.push(`${name}: ${f.status} without a valid previous path (fail closed)`);
+      reasons.push('renamed or copied without a valid previous path (fail closed)');
     }
     const paths = typeof prev === 'string' && prev !== '' ? [name, prev] : [name];
     for (const p of paths) {
-      for (const [re, why] of TRIGGER_PATHS) if (re.test(p)) reasons.push(`${p}: ${why}`);
-      if (!SAFE_PATHS.some((re) => re.test(p))) reasons.push(`${p}: not on the safe list`);
+      for (const [re, why] of TRIGGER_PATHS) if (re.test(p)) reasons.push(why);
+      if (!SAFE_PATHS.some((re) => re.test(p))) reasons.push('path not on the safe list');
     }
-    if (!FILE_STATUS.includes(f.status)) reasons.push(`${name}: unknown file status (fail closed)`);
+    if (!FILE_STATUS.includes(f.status)) reasons.push('unknown file status (fail closed)');
     // Added and removed totals are checked apart. Removed lines are inspected too.
     const walk = typeof f.patch === 'string' ? walkPatch(f.patch) : null;
     if (!walk) {
-      reasons.push(`${name}: no valid diff (fail closed)`);
+      reasons.push('no valid diff (fail closed)');
       continue;
     }
-    if (walk.added.length !== f.additions) reasons.push(`${name}: added lines do not match the reported count (fail closed)`);
-    if (walk.removed.length !== f.deletions) reasons.push(`${name}: removed lines do not match the reported count (fail closed)`);
+    if (walk.added.length !== f.additions) reasons.push('added lines do not match the reported count (fail closed)');
+    if (walk.removed.length !== f.deletions) reasons.push('removed lines do not match the reported count (fail closed)');
     if ([...walk.added, ...walk.removed].some((l) => TRIGGER_CONTENT.test(l))) {
-      reasons.push(`${name}: added or removed line matches a trigger term`);
+      reasons.push('added or removed line matches a trigger term');
     }
   }
   const unique = [...new Set(reasons)];
@@ -135,14 +137,21 @@ async function gh(path, init = {}) {
 }
 
 export async function main(env = process.env) {
-  const { GITHUB_REPOSITORY: repo, PR_NUMBER: pr, BASE_SHA: base, HEAD_SHA: head } = env;
+  const { GITHUB_REPOSITORY: repo, HEAD_OWNER: owner, HEAD_BRANCH: branch, HEAD_SHA: head } = env;
   const sha = /^[0-9a-f]{40}$/;
-  if (!repo || !pr || !sha.test(base ?? '') || !sha.test(head ?? '')) throw new Error('missing repo, PR number, base SHA or head SHA');
+  if (!repo || !owner || !branch || !sha.test(head ?? '')) throw new Error('missing repo, head owner, head branch or head SHA');
 
-  // A stale head or base posts nothing: the newer event has its own run.
+  // The workflow_run payload names no PR for forks, so look it up by head branch.
+  const open = await gh(`/repos/${repo}/pulls?state=open&base=main&head=${encodeURIComponent(`${owner}:${branch}`)}`);
+  const found = open.filter((p) => p.head.sha === head);
+  if (found.length !== 1) return console.log(`${found.length} open PRs into main at head ${head}: posting nothing`);
+  const [{ number: pr, base: { sha: base } }] = found;
+  if (!sha.test(base ?? '')) throw new Error('PR has no base SHA');
+
+  // A stale head or base, a closed PR or one retargeted away from main posts nothing.
   const current = async () => {
     const p = await gh(`/repos/${repo}/pulls/${pr}`);
-    return p.head.sha === head && p.base.sha === base;
+    return p.state === 'open' && p.base.ref === 'main' && p.head.sha === head && p.base.sha === base;
   };
   if (!(await current())) return console.log(`PR moved past ${base}...${head}: posting nothing`);
 
