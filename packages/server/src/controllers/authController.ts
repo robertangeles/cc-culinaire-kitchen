@@ -196,14 +196,14 @@ export async function handleRegister(
     if (guestToken) {
       try {
         await linkGuestConversations(guestToken, userId);
-        logger.info({ userId, guestToken }, "Guest conversations linked to new user");
+        logger.info({ userId }, "Guest conversations linked to new user");
       } catch (err) {
         logger.warn({ ...failureMeta("link_guest", err), ...databaseLogFields(err) }, "Failed to link guest conversations (non-fatal)");
       }
     }
 
     const autoVerified = !process.env.RESEND_API_KEY;
-    logger.info({ userId, email, autoVerified }, "User registered");
+    logger.info({ userId, autoVerified }, "User registered");
     res.status(201).json({
       message: autoVerified
         ? "Registration successful. You can now log in."
@@ -276,7 +276,7 @@ export async function handleLogin(
           return;
       }
     }
-    logger.error(err, "Login error");
+    logger.error(failureMeta("login", err), "Login error");
     next(err);
   }
 }
@@ -594,7 +594,7 @@ export async function handleGoogleIdToken(
           return;
       }
     }
-    logger.error(err, "Google ID token sign-in failed");
+    logger.error(failureMeta("google_id_token", err), "Google ID token sign-in failed");
     next(err);
   }
 }
@@ -628,7 +628,7 @@ export async function handleGoogleCallback(
         : "/chat/new";
     res.redirect(`${CLIENT_URL}${landing}`);
   } catch (err) {
-    logger.error(err, "Google OAuth callback failed");
+    logger.error(failureMeta("google_callback", err), "Google OAuth callback failed");
     res.redirect(`${CLIENT_URL}/login?error=oauth_failed`);
   }
 }
