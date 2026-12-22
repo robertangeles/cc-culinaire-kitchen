@@ -30,6 +30,7 @@ import {
   updateMemberRole,
   removeMember,
 } from "../services/organisationService.js";
+import { primaryMembership } from "../services/membership.js";
 
 const socialMediaFields = {
   facebook: z.string().max(500).optional(),
@@ -226,10 +227,9 @@ export async function handleGetOrganisation(req: Request, res: Response, next: N
 /** GET /api/organisations/mine — get current user's organisation. */
 export async function handleGetMyOrganisation(req: Request, res: Response, next: NextFunction) {
   try {
-    const org = await getUserOrganisation(req.user!.sub);
-    // No current membership of it, no organisation data (CK-ORG-01).
-    const member = org && (await getMembership(req.user!.sub, org.organisationId));
-    res.json({ organisation: member ? org : null });
+    // Decide first, read second: no current membership, no organisation read (CK-ORG-01).
+    const primary = await primaryMembership(req.user!.sub);
+    res.json({ organisation: primary ? await getUserOrganisation(req.user!.sub, primary.organisationId) : null });
   } catch (err) {
     next(err);
   }

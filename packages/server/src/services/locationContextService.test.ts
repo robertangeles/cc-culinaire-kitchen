@@ -57,9 +57,9 @@ vi.mock("./storeLocationService.js", () => ({
 }));
 
 // Memberships are read by ./membership.js. Here the first stubbed `where` result stands for them.
-vi.mock("./membership.js", async (orig) => ({
-  ...(await orig<object>()),
-  currentMemberships: async () => ((await import("../db/index.js")).db.select() as any).from().where().orderBy(),
+vi.mock("./membership.js", () => ({
+  primaryMembership: async () =>
+    ((await import("../db/index.js")).db.select() as any).from().where().orderBy()[0] ?? null,
 }));
 
 // ── Tests ─────────────────────────────────────────────────────────────

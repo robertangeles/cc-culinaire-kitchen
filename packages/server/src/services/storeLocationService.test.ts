@@ -147,13 +147,16 @@ describe("storeLocationService", () => {
         from: vi.fn(() => ({
           where: vi.fn(() => {
             callCount++;
-            if (callCount === 1) return [{ storeLocationId: "uuid-1", organisationId: 1, isActiveInd: false, storeKey: "KITCHEN-ABC" }];
+            // The decision fields first, then the full row once membership holds.
+            if (callCount <= 2) return [{ storeLocationId: "uuid-1", organisationId: 1, isActiveInd: false, storeKey: "KITCHEN-ABC" }];
             return [];
           }),
         })),
       }));
 
       const { joinStoreLocation } = await import("./storeLocationService.js");
+      const { currentMemberships } = await import("./membership.js");
+      vi.mocked(currentMemberships).mockResolvedValueOnce([{ organisationId: 1, role: "member" }]);
       await expect(joinStoreLocation(1, "KITCHEN-ABC")).rejects.toThrow("no longer active");
     });
   });

@@ -314,25 +314,28 @@ export async function deactivateStoreLocation(storeLocationId: string) {
 
 /** Join a store location via store key (self-serve). */
 export async function joinStoreLocation(userId: number, storeKey: string) {
-  // Look up location by store key
-  const locations = await db
-    .select()
+  // Read only what the decision needs: the venue's state and details wait for the membership check.
+  const [target] = await db
+    .select({ storeLocationId: storeLocation.storeLocationId, organisationId: storeLocation.organisationId })
     .from(storeLocation)
     .where(eq(storeLocation.storeKey, storeKey));
 
-  if (locations.length === 0) {
+  if (!target) {
     throw new JoinError("Store key not found.", "STORE_KEY_NOT_FOUND", 404);
   }
 
-  const location = locations[0];
+  // Cross-org guard: verify user is a member of the org that owns this location
+  if (agreedRole(await currentMemberships(userId, target.organisationId), target.organisationId) === null) {
+    throw new JoinError("You must be a member of this organisation first.", "NOT_ORG_MEMBER", 403);
+  }
+
+  const [location] = await db
+    .select()
+    .from(storeLocation)
+    .where(eq(storeLocation.storeLocationId, target.storeLocationId));
 
   if (!location.isActiveInd) {
     throw new JoinError("This location is no longer active.", "LOCATION_INACTIVE", 400);
-  }
-
-  // Cross-org guard: verify user is a member of the org that owns this location
-  if (agreedRole(await currentMemberships(userId, location.organisationId), location.organisationId) === null) {
-    throw new JoinError("You must be a member of this organisation first.", "NOT_ORG_MEMBER", 403);
   }
 
   // Check if already assigned

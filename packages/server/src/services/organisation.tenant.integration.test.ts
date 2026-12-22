@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { config } from "dotenv";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,7 @@ applyEnvPrefix();
 
 import type { Request, Response } from "express";
 import { eq, and, inArray } from "drizzle-orm";
-import { db } from "../db/index.js";
+import { db, getDb } from "../db/index.js";
 import { organisation, user, userOrganisation, userRole, role } from "../db/schema.js";
 import { createOrganisation, joinOrganisation, leaveOrganisation } from "./organisationService.js";
 import { getUserWithRolesAndPermissions, type TokenPayload } from "./authService.js";
@@ -428,6 +428,15 @@ describe.skipIf(process.env.TENANT_IT !== "1")("current membership (real DB)", (
     }
   });
 
+  /** Run `work` and say whether any statement it sent named a protected organisation or venue column. */
+  async function readsProtected(work: () => Promise<unknown>) {
+    const sent = vi.spyOn((getDb() as unknown as { $client: { unsafe: (text: string) => unknown } }).$client, "unsafe");
+    await work();
+    const found = sent.mock.calls.some(([text]) => /"(organisation_email|join_key|location_address_enc|address_line_1)"/.test(text));
+    sent.mockRestore();
+    return found;
+  }
+
   /** One handler's answer for this user. */
   async function call(handler: typeof handleGetMyOrganisation, userId: number, params = {}, body = {}) {
     let status = 200;
@@ -445,8 +454,8 @@ describe.skipIf(process.env.TENANT_IT !== "1")("current membership (real DB)", (
     const overview = async (id: number) => (await call(handleGetMyOrganisation, id)).body.organisation;
 
     for (const id of [await actor([[primary, "admin"]], "suspended"), await actor([[primary, "admin"], [primary, "member"]]), await actor([])]) {
-      expect(await overview(id)).toBeNull();
-      expect((await join(id)).status).toBe(403);
+      expect(await readsProtected(async () => expect(await overview(id)).toBeNull())).toBe(false);
+      expect(await readsProtected(async () => expect((await join(id)).status).toBe(403))).toBe(false);
       // An assignment row written earlier opens nothing either.
       await db.insert(s.userStoreLocation).values({ userId: id, storeLocationId: venue.storeLocationId });
       expect((await read(id)).status).toBe(403);
@@ -460,14 +469,21 @@ describe.skipIf(process.env.TENANT_IT !== "1")("current membership (real DB)", (
     expect(await assigned()).toEqual([]);
 
     const admin = await actor([[primary, "admin"]]);
-    expect((await overview(admin)).organisationId).toBe(primary);
+    expect(await readsProtected(async () => expect((await overview(admin)).organisationId).toBe(primary))).toBe(true);
     expect((await read(admin)).status).toBe(200);
     const member = await actor([[primary, "member"]]);
     expect((await read(member)).status).toBe(403);
-    expect((await join(member)).status).toBe(200);
+    expect(await readsProtected(async () => expect((await join(member)).status).toBe(200))).toBe(true);
     expect((await read(member)).status).toBe(200);
     expect(await assigned()).toHaveLength(1);
     await db.delete(s.userStoreLocation).where(eq(s.userStoreLocation.userId, member));
+  });
+
+  it("keeps an orphan first membership as primary, with no fallback to a later organisation", async () => {
+    const id = await actor([[2_000_000_000, "admin"], [primary, "admin"]]);
+    expect((await call(handleGetMyOrganisation, id)).body.organisation).toBeNull();
+    expect(await getUserLocationContext(id)).toMatchObject(denied);
+    expect((await getMembership(id, primary))?.role).toBe("admin");
   });
 
   it("denies every account that is not active, on the next decision", async () => {

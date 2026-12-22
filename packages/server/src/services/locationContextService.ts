@@ -8,7 +8,7 @@
  */
 
 import { eq, and, or, isNull, inArray, type SQL } from "drizzle-orm";
-import { agreedRole, currentMemberships } from "./membership.js";
+import { primaryMembership } from "./membership.js";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { db } from "../db/index.js";
 import {
@@ -55,13 +55,10 @@ export interface LocationContext {
 export async function getUserLocationContext(
   userId: number
 ): Promise<LocationContext> {
-  // Get user's org memberships. The earliest membership is the primary org:
-  // without an ORDER BY the "first" row was whichever Postgres returned.
-  const memberships = await currentMemberships(userId);
-  const role = memberships.length ? agreedRole(memberships, memberships[0].organisationId) : null;
+  // The earliest membership is the primary org, with no fallback to a later one (CK-ORG-01).
+  const primary = await primaryMembership(userId);
 
-  // No fallback to a later organisation when the primary one's rows disagree (CK-ORG-01).
-  if (role === null) {
+  if (!primary) {
     return {
       locations: [],
       selectedLocationId: null,
@@ -73,8 +70,8 @@ export async function getUserLocationContext(
 
   // Admin rights belong to the org they were granted in: being admin of a
   // second org must not open the primary org's locations.
-  const isOrgAdmin = role === "admin";
-  const primaryOrgId = memberships[0].organisationId;
+  const isOrgAdmin = primary.role === "admin";
+  const primaryOrgId = primary.organisationId;
 
   // Get locations based on role
   let locations;

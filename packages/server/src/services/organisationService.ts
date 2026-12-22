@@ -218,8 +218,11 @@ export async function getOrganisation(organisationId: number) {
   return { ...row, ...pii };
 }
 
-/** Get the organisation a user belongs to (first one). */
-export async function getUserOrganisation(userId: number) {
+/**
+ * Get the organisation a user belongs to (first one). A caller deciding access passes the organisation it has
+ * already validated, so no other organisation's fields are read.
+ */
+export async function getUserOrganisation(userId: number, organisationId?: number) {
   const rows = await db
     .select({
       organisationId: organisation.organisationId,
@@ -251,7 +254,7 @@ export async function getUserOrganisation(userId: number) {
       organisation,
       eq(userOrganisation.organisationId, organisation.organisationId)
     )
-    .where(eq(userOrganisation.userId, userId))
+    .where(and(eq(userOrganisation.userId, userId), organisationId === undefined ? undefined : eq(userOrganisation.organisationId, organisationId)))
     .orderBy(asc(userOrganisation.userOrganisationId));
 
   const row = rows[0];
