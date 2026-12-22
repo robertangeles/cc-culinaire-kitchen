@@ -146,10 +146,10 @@ export async function main(env = process.env) {
   const [{ number: pr, base: { sha: base } }] = found;
   if (!sha.test(base ?? '')) throw new Error('PR has no base SHA');
 
-  // A stale head or base posts nothing: the newer event has its own run.
+  // A stale head or base, a closed PR or one retargeted away from main posts nothing.
   const current = async () => {
     const p = await gh(`/repos/${repo}/pulls/${pr}`);
-    return p.head.sha === head && p.base.sha === base;
+    return p.state === 'open' && p.base.ref === 'main' && p.head.sha === head && p.base.sha === base;
   };
   if (!(await current())) return console.log(`PR moved past ${base}...${head}: posting nothing`);
 

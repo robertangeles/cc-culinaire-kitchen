@@ -115,7 +115,7 @@ function fakeGithub({ prs = [{ head: HEAD, base: BASE }], cmp = compare(), histo
     }
     if (pathname === '/repos/o/r/pulls/7') {
       const p = prs[Math.min(reads++, prs.length - 1)];
-      return reply({ head: { sha: p.head }, base: { sha: p.base } });
+      return reply({ state: p.state ?? 'open', head: { sha: p.head }, base: { sha: p.base, ref: p.ref ?? 'main' } });
     }
     if (pathname === `/repos/o/r/compare/${BASE}...${HEAD}`) {
       if (failOn === 'compare') return reply(null, 502);
@@ -156,6 +156,17 @@ test('main: a stale head, a stale base or a head that moves mid-run posts nothin
     const g = fakeGithub({ prs });
     await main(ENV);
     assert.deepEqual(g.posts, []);
+  }
+});
+
+test('main: a PR closed or retargeted with unchanged SHAs, before or during the run, posts nothing', async () => {
+  const same = { head: HEAD, base: BASE };
+  for (const change of [{ state: 'closed' }, { ref: 'release/1' }]) {
+    for (const prs of [[{ ...same, ...change }], [same, { ...same, ...change }]]) {
+      const g = fakeGithub({ prs });
+      await main(ENV);
+      assert.deepEqual(g.posts, [], JSON.stringify(change));
+    }
   }
 });
 
