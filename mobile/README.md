@@ -541,6 +541,15 @@ turns the save into an edit of it. Save and submit that only failed to submit op
 
 **Costs.** A price, total, stock or par the server leaves out is not shown, never zero (`figure` in `packages/shared/src/schemas/purchasing.ts`). The form adds up only the prices on it and says how many items have none.
 
+**Stock and par on an existing order.** The order screen shows them under each line, as "In stock 4 kg, par 25 kg". They are the store room stock and the par of the order's own location, which may not be the one chosen on the phone, in the kitchen unit. The phone reads them after each read of the order (`GET /api/inventory/locations/:locId/ingredients`). A line shows neither figure:
+
+- until that read answers, or if it fails, or if the latest read of the order failed (no signal, for one);
+- for someone without `inventory:count`, which the route needs;
+- for an item not in use at that location;
+- for a line ordered in a unit that is neither the item's kitchen unit nor its package unit.
+
+One figure the server leaves out is left out on its own, and a zero is shown. Without `inventory:cost` the server leaves out the stock quantity, so the line shows the par alone ("Par 25 kg"). The organisation par is not used here, so an item with no par at the location shows none. The order form does fall back to it.
+
 **Approvals.** Where the server says `canApprove: false` (an order the approver raised or changed while someone else can approve it) the reason is shown instead of Approve; Reject stays. Whether an order needs
 approval at all (the spending limit, an unpriced line) is the server's answer to Submit. Approve and Reject ask the app lock first (below): someone who unlocked more than two minutes ago is asked again, and a prompt that does not go through sends nothing.
 
@@ -572,7 +581,7 @@ Differences from the web (`PurchaseOrderList.tsx`, `PurchaseOrderForm.tsx`, `App
 | The form is lost when the page is left | Kept on the phone | |
 | A supplier with no linked items leaves nothing to search | Every item is offered | |
 | Picking a guide replaces the items without asking | Asks first when there are items | |
-| Stock and Par beside each line of an existing order, and a guide row's stock on the form | On the form only (what is ordered, against par, is where it helps); not on an existing order | It needs the location's whole item list for each order opened. |
+| Stock and Par columns beside each line of an existing order, with the organisation par where the location has none | One line under each item, with the location's own par only (**Stock and par on an existing order**, above) | The missing organisation par is a gap. |
 | Expected delivery is a date picker | A week of days to tap, then Later days | No date picker on the phone, no new dependency. |
 | PDF download | Share as PDF, through the system share sheet | A phone shares a file rather than downloading it. |
 | Suggestions: a table, offered to everyone on the page (the route refuses all but `inventory:manage`) | Cards by supplier, only to `inventory:manage`, with Call where the number is known | |
