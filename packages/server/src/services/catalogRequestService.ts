@@ -6,11 +6,13 @@
  * for HQ review. On approval, the item joins the master catalogue.
  */
 
-import { eq, and, desc, count } from "drizzle-orm";
+import { eq, and, desc, count, getTableColumns } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { AppError } from "../utils/appError.js";
+import { getLocationInOrg } from "./locationContextService.js";
 import {
   pendingCatalogRequest,
+  storeLocation,
   ingredient,
   locationIngredient,
 } from "../db/schema.js";
@@ -96,9 +98,11 @@ export async function listMyRequests(
 
 /** List pending requests for HQ review */
 export async function listPendingRequests(organisationId: number) {
+  // The venue must belong to the request's organisation, as approve and reject require (CK-ORG-01).
   return db
-    .select()
+    .select(getTableColumns(pendingCatalogRequest))
     .from(pendingCatalogRequest)
+    .innerJoin(storeLocation, and(eq(storeLocation.storeLocationId, pendingCatalogRequest.storeLocationId), eq(storeLocation.organisationId, organisationId)))
     .where(
       and(
         eq(pendingCatalogRequest.organisationId, organisationId),
@@ -130,7 +134,7 @@ export async function approveRequest(
       ),
     );
 
-  if (!request) throw new Error("Request not found");
+  if (!request || !(await getLocationInOrg(request.storeLocationId, organisationId))) throw new Error("Request not found");
   if (request.status !== "PENDING") throw new Error("Request already reviewed");
 
   // Create the ingredient in the master catalogue
@@ -186,7 +190,7 @@ export async function rejectRequest(
       ),
     );
 
-  if (!request) throw new Error("Request not found");
+  if (!request || !(await getLocationInOrg(request.storeLocationId, organisationId))) throw new Error("Request not found");
   if (request.status !== "PENDING") throw new Error("Request already reviewed");
 
   const [updated] = await db

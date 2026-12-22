@@ -856,6 +856,7 @@ export async function getOrgDashboardSummary(organisationId: number, opts: { wit
     .where(
       and(
         inArray(stockTakeSession.storeLocationId, locationIds),
+        eq(stockTakeSession.organisationId, organisationId),
         eq(stockTakeSession.sessionStatus, "APPROVED"),
       ),
     )
@@ -912,7 +913,7 @@ export async function getPendingReviewSessions(organisationId: number) {
       flagReason: stockTakeSession.flagReason,
     })
     .from(stockTakeSession)
-    .innerJoin(storeLocation, eq(storeLocation.storeLocationId, stockTakeSession.storeLocationId))
+    .innerJoin(storeLocation, and(eq(storeLocation.storeLocationId, stockTakeSession.storeLocationId), eq(storeLocation.organisationId, organisationId)))
     .innerJoin(user, eq(user.userId, stockTakeSession.openedByUserId))
     .where(
       and(
@@ -958,7 +959,7 @@ export async function getApprovedSessions(organisationId: number) {
       closedDttm: stockTakeSession.closedDttm,
     })
     .from(stockTakeSession)
-    .innerJoin(storeLocation, eq(storeLocation.storeLocationId, stockTakeSession.storeLocationId))
+    .innerJoin(storeLocation, and(eq(storeLocation.storeLocationId, stockTakeSession.storeLocationId), eq(storeLocation.organisationId, organisationId)))
     .innerJoin(user, eq(user.userId, stockTakeSession.openedByUserId))
     .leftJoin(approverUser, eq(approverUser.userId, stockTakeSession.approvedByUserId))
     .where(
