@@ -12,6 +12,7 @@ import { organisation, userOrganisation, user, role, userRole } from "../db/sche
 import { encryptOrgPii, decryptOrgPii, decryptUserPii } from "./piiService.js";
 import { JoinError } from "./joinErrors.js";
 import { claimMenuItems } from "./menuAccess.js";
+import { agreedRole, currentMemberships } from "./membership.js";
 import { evictFromOrganisationRoom } from "./benchSocketService.js";
 
 /** Generate a short random join key. */
@@ -379,16 +380,8 @@ export async function getOrganisationMembers(organisationId: number) {
 
 /** Check whether a user is a member of an organisation, returning the membership row. */
 export async function getMembership(userId: number, organisationId: number) {
-  const rows = await db
-    .select()
-    .from(userOrganisation)
-    .where(
-      and(
-        eq(userOrganisation.userId, userId),
-        eq(userOrganisation.organisationId, organisationId),
-      ),
-    );
-  return rows[0] ?? null;
+  const role = agreedRole(await currentMemberships(userId), organisationId);
+  return role === null ? null : { userId, organisationId, role };
 }
 
 /** Update a member's role in an organisation. */

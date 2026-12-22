@@ -56,6 +56,12 @@ vi.mock("./storeLocationService.js", () => ({
   getOrgStoreLocations: vi.fn(() => []),
 }));
 
+// Memberships are read by ./membership.js. Here the first stubbed `where` result stands for them.
+vi.mock("./membership.js", async (orig) => ({
+  ...(await orig<object>()),
+  currentMemberships: async () => ((await import("../db/index.js")).db.select() as any).from().where().orderBy(),
+}));
+
 // ── Tests ─────────────────────────────────────────────────────────────
 
 describe("locationContextService", () => {

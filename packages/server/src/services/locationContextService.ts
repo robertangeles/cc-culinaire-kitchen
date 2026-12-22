@@ -7,12 +7,12 @@
  * Used by Kitchen Ops modules to scope data by location.
  */
 
-import { eq, and, asc, or, isNull, inArray, type SQL } from "drizzle-orm";
+import { eq, and, or, isNull, inArray, type SQL } from "drizzle-orm";
+import { agreedRole, currentMemberships } from "./membership.js";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { db } from "../db/index.js";
 import {
   user,
-  userOrganisation,
   userLocationPreference,
   storeLocation,
 } from "../db/schema.js";
@@ -57,16 +57,11 @@ export async function getUserLocationContext(
 ): Promise<LocationContext> {
   // Get user's org memberships. The earliest membership is the primary org:
   // without an ORDER BY the "first" row was whichever Postgres returned.
-  const memberships = await db
-    .select({
-      organisationId: userOrganisation.organisationId,
-      role: userOrganisation.role,
-    })
-    .from(userOrganisation)
-    .where(eq(userOrganisation.userId, userId))
-    .orderBy(asc(userOrganisation.userOrganisationId));
+  const memberships = await currentMemberships(userId);
+  const role = memberships.length ? agreedRole(memberships, memberships[0].organisationId) : null;
 
-  if (memberships.length === 0) {
+  // No fallback to a later organisation when the primary one's rows disagree (CK-ORG-01).
+  if (role === null) {
     return {
       locations: [],
       selectedLocationId: null,
@@ -78,7 +73,7 @@ export async function getUserLocationContext(
 
   // Admin rights belong to the org they were granted in: being admin of a
   // second org must not open the primary org's locations.
-  const isOrgAdmin = memberships[0].role === "admin";
+  const isOrgAdmin = role === "admin";
   const primaryOrgId = memberships[0].organisationId;
 
   // Get locations based on role
