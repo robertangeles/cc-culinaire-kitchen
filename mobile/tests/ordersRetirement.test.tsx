@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
-/** Every cached orders list stops with its owner, through the real provider's cleanup. Made-up rows, a fake request and a fake store. */
+/** Every cached orders list stops with its owner: at the provider's cleanup, and at the token clear before it. Made-up rows, a fake request and fake stores. */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { useSyncExternalStore } from "react";
 import { render, act, cleanup } from "@testing-library/react";
-import { ApiError } from "../src/api/client";
+import { createAuthApi } from "../src/api/auth";
+import { ApiError, type ApiClient } from "../src/api/client";
+import { createSecureTokenStore } from "../src/auth/secureTokenStore";
+import { createSession } from "../src/auth/session";
 import type { CachedList } from "../src/orders/cachedList";
 import type { OrdersCtx } from "../src/orders/orders";
 import { OrdersProvider, useOrders } from "../src/orders/OrdersProvider";
@@ -14,6 +18,7 @@ const stored = vi.hoisted(() => new Map<string, string>());
 const kv = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), delete: vi.fn() }));
 vi.mock("../src/runtime/appContext", () => ({ useSession: () => null, session: {}, client: { request } }));
 vi.mock("../src/storage/kv", () => ({ sqliteKv: kv }));
+vi.mock("expo-secure-store", () => ({ getItemAsync: async () => "made-up", setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
 
 // A full page, in the shape of every reply: suggestions read `.suppliers`.
 const page = Array.from({ length: 50 }, (_, i) => ({ poId: `P${i}`, discrepancyId: `d${i}` }));
@@ -95,6 +100,18 @@ describe.each(lists)("%s", (_name, pages, pick) => {
     expect([...stored]).toEqual(copy);
   });
 
+  it.runIf(pages)("with another page waiting, leaving stops it being asked for", async () => {
+    const m = mount();
+    const list = pick(m.ctx());
+    await act(async () => list.refresh());
+    expect(list.getSnapshot().hasMore).toBe(true);
+    m.view.unmount();
+    request.mockClear();
+    await act(async () => list.loadMore());
+    expect(request).not.toHaveBeenCalled();
+    expect(list.getSnapshot().loadingMore).toBe(false);
+  });
+
   it("an offline copy read after leaving is not shown", async () => {
     const m = mount();
     const read = held<string>();
@@ -123,4 +140,93 @@ describe.each(lists)("%s", (_name, pages, pick) => {
     await next.refresh();
     expect(next.getSnapshot()).toMatchObject({ phase: "ready", savedAt: expect.any(String) });
   });
+});
+
+// The real session and token store. The saved-user cleanup is held, so the session still says "ready" and the screens stay up.
+const location = { storeLocationId: "L1", locationName: "Main" };
+
+async function signedIn() {
+  const answer = async (_method: string, path: string): Promise<unknown> => {
+    if (path === "/api/auth/login") return { user: admin, tokens: { accessToken: "a", refreshToken: "r" } };
+    if (path === "/api/users/location-context") return { locations: [location], selectedLocationId: "L1" };
+    return reply;
+  };
+  request.mockImplementation(answer);
+  const tokenStore = createSecureTokenStore();
+  const cleanupHeld = held<void>();
+  const session = createSession({
+    api: createAuthApi({ request } as unknown as ApiClient, tokenStore),
+    hasTokens: async () => false,
+    snapshots: { load: async () => null, save: async (s) => (s ? undefined : cleanupHeld.promise) },
+  });
+  await session.signIn("chef@example.test", "made-up");
+  let ctx: OrdersCtx | undefined;
+  const Probe = () => ((ctx = useOrders()), null);
+  const App = () => {
+    const { state } = useSyncExternalStore(session.subscribe, session.getSnapshot);
+    return state.phase === "ready" ? (
+      <OrdersProvider user={state.user} locationId={state.location.storeLocationId}>
+        <Probe />
+      </OrdersProvider>
+    ) : null;
+  };
+  render(<App />);
+  return { session, tokenStore, cleanupHeld, ctx: () => ctx! };
+}
+
+const endings = {
+  "sign-out": (s: Awaited<ReturnType<typeof signedIn>>) => void s.session.signOut(),
+  "account deletion": (s: Awaited<ReturnType<typeof signedIn>>) => void s.session.accountDeleted(),
+  // What the API client does when the server refuses the refresh, before it tells the session.
+  "a refused refresh": (s: Awaited<ReturnType<typeof signedIn>>) => void s.tokenStore.clear(),
+};
+
+describe.each(lists)("%s, while the sign-in is ending", (_name, pages, pick) => {
+  it.each(Object.keys(endings) as Array<keyof typeof endings>)("%s: nothing is asked, shown, stored or deleted", async (how) => {
+    const s = await signedIn();
+    const list = pick(s.ctx());
+    await act(async () => list.refresh());
+    expect(list.getSnapshot()).toMatchObject({ phase: "ready", hasMore: pages });
+    // A second copy with its next page still to ask for.
+    const idle = pick(mount().ctx());
+    await act(async () => idle.refresh());
+    expect(idle.getSnapshot().hasMore).toBe(pages);
+    // Three replies on their way: a later page, a refusal and an offline failure that will want the saved copy.
+    const [more, refused, offline] = [held(), held(), held()];
+    const other = pick(mount().ctx());
+    const third = pick(mount().ctx());
+    request.mockReturnValueOnce(more.promise).mockReturnValueOnce(refused.promise).mockReturnValueOnce(offline.promise);
+    const runs = [pages ? list.loadMore() : list.refresh(), other.refresh(), third.refresh()];
+    const before = list.getSnapshot();
+    await act(async () => endings[how](s));
+    expect(s.session.getSnapshot().state.phase).toBe("ready");
+    [request, kv.get, kv.set, kv.delete].forEach((f) => f.mockClear());
+
+    await act(async () => {
+      more.ok(reply);
+      refused.no(new ApiError("forbidden"));
+      offline.no(new ApiError("network"));
+      await Promise.all(runs);
+    });
+    await act(async () => list.refresh());
+    await act(async () => idle.loadMore());
+    // A tab first opened now gets a new context: it must be dead from the start.
+    const opened = pick(mount().ctx());
+    await act(async () => opened.refresh());
+
+    // The new tab restores its draft, which is not a cached list and is not this change's to stop.
+    const read = kv.get.mock.calls.filter(([k]) => !String(k).startsWith("orders.draft."));
+    expect([request.mock.calls.length, read.length, kv.set.mock.calls.length, kv.delete.mock.calls.length]).toEqual([0, 0, 0, 0]);
+    expect(list.getSnapshot().items).toEqual(before.items);
+    expect(list.lease()()).toBe(false);
+    s.cleanupHeld.ok();
+  });
+});
+
+it("the next sign-in keeps and reads its lists again", async () => {
+  await createSecureTokenStore().clear();
+  const s = await signedIn();
+  await act(async () => s.ctx().suppliers.refresh());
+  expect(kv.set).toHaveBeenCalledWith("orders.1.suppliers", expect.any(String));
+  expect(s.ctx().suppliers.lease()()).toBe(true);
 });

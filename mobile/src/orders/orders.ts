@@ -2,6 +2,7 @@
 
 import { CreditNoteListSchema, DiscrepancyListSchema, OrderListSchema, SuggestionBlockListSchema, SupplierListSchema, type CreditNote, type Discrepancy, type OrderSummary, type SuggestionBlock, type SupplierOption } from "@culinaire/shared/schemas/purchasing";
 import type { AuthUser } from "../api/auth";
+import { signInLease } from "../auth/signInLease";
 import type { KvStore } from "../storage/kv";
 import { newUuid } from "../outbox/uuid";
 import { createCachedList, type CachedList } from "./cachedList";
@@ -35,8 +36,10 @@ export function createOrders({ api, kv, user, locationId, now }: { api: OrdersAp
   // Every list made here, so leaving the account or location stops them all, including one first asked for afterwards.
   const made: CachedList<unknown>[] = [];
   let retired = false;
+  // The sign-in these lists belong to. It ends at the token clear, while the screens can still be up.
+  const signedIn = signInLease();
   const cached = <T,>(deps: Omit<Parameters<typeof createCachedList<T>>[0], "kv" | "message" | "now">) => {
-    const list = createCachedList<T>({ ...deps, kv, message: loadMessage, now });
+    const list = createCachedList<T>({ ...deps, kv, message: loadMessage, now, signedIn });
     if (retired) list.retire();
     made.push(list);
     return list;

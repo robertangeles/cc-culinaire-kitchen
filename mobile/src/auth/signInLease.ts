@@ -1,0 +1,23 @@
+/**
+ * When the sign-in on this phone ends: at the token clear, before the session or any screen has caught up.
+ * The token store reports both ends; phone data owned by a sign-in asks here before it reads, writes or shows anything.
+ */
+
+let ends = 0;
+let open = true;
+
+export function signInEnded(): void {
+  ends++;
+  open = false;
+}
+
+export function signInStarted(): void {
+  open = true;
+}
+
+/** A check, taken now, that is true only while this same sign-in lasts. Taken after it ended, it is never true. */
+export function signInLease(): () => boolean {
+  const taken = ends;
+  const live = open;
+  return () => live && taken === ends;
+}

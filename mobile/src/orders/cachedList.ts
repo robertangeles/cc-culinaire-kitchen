@@ -26,11 +26,13 @@ export interface CachedListDeps<T> {
   pageSize: number;
   message: (err: unknown) => string;
   now: () => string;
+  /** False once the sign-in that owns this list has ended, which can be before its screen is gone. */
+  signedIn?: () => boolean;
 }
 
 const unreachable = (err: unknown) => err instanceof ApiError && (err.code === "network" || err.code === "timeout" || err.code === "server");
 
-export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, message, now }: CachedListDeps<T>) {
+export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, message, now, signedIn = () => true }: CachedListDeps<T>) {
   let snapshot: ListSnapshot<T> = { phase: "loading", items: [], savedAt: null, error: null, hasMore: false, loadingMore: false };
   const listeners = new Set<() => void>();
   // A newer refresh wins over a slower older one.
@@ -40,6 +42,10 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
   let retirements = 0;
   /** Where the next page starts. shortcut: a row this version cannot read is not counted, so a page holding one reads as the last; count raw rows if a new server ever sends such rows. */
   let offset = 0;
+
+  const gone = () => retired || !signedIn();
+  // Asked before every publish and every touch of the saved copy.
+  const stale = (mine: number) => mine !== generation || !signedIn();
 
   const set = (next: Partial<ListSnapshot<T>>) => {
     snapshot = { ...snapshot, ...next };
@@ -56,26 +62,26 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
   }
 
   async function refresh(): Promise<void> {
-    if (retired) return;
+    if (gone()) return;
     const mine = ++generation;
     set({ loadingMore: false });
     try {
       const items = await fetch(0);
-      if (mine !== generation) return;
+      if (stale(mine)) return;
       offset = items.length;
       set({ phase: "ready", items, savedAt: null, error: null, hasMore: items.length >= pageSize });
       await kv.set(key, JSON.stringify({ at: now(), items }));
     } catch (err) {
-      if (mine !== generation) return;
+      if (stale(mine)) return;
       if (!unreachable(err)) {
         // A refusal (a permission taken away) must not leave the old rows on screen or on the phone.
         await kv.delete(key).catch(() => undefined);
-        if (mine === generation) set({ phase: "error", items: [], savedAt: null, error: message(err), hasMore: false });
+        if (!stale(mine)) set({ phase: "error", items: [], savedAt: null, error: message(err), hasMore: false });
         return;
       }
       // Rows already on screen stay; a fresh start falls back to the saved copy.
       const copy = await saved();
-      if (mine !== generation) return;
+      if (stale(mine)) return;
       if (copy && snapshot.phase !== "ready") set({ phase: "ready", items: copy.items, savedAt: copy.at, error: message(err), hasMore: false });
       else if (copy) set({ savedAt: copy.at, error: message(err), hasMore: false });
       else set({ phase: snapshot.phase === "ready" ? "ready" : "error", error: message(err), hasMore: false });
@@ -97,23 +103,23 @@ export function createCachedList<T>({ kv, key, fetch, schema, id, pageSize, mess
     /** A check, taken now, that stays true until this list is next retired. A later revive does not turn it back. */
     lease() {
       const taken = retirements;
-      return () => !retired && taken === retirements;
+      return () => !gone() && taken === retirements;
     },
     revive() {
       retired = false;
     },
     async loadMore(): Promise<void> {
-      if (retired || !snapshot.hasMore || snapshot.loadingMore) return;
+      if (gone() || !snapshot.hasMore || snapshot.loadingMore) return;
       const mine = ++generation;
       set({ loadingMore: true, error: null });
       try {
         const next = await fetch(offset);
-        if (mine !== generation) return;
+        if (stale(mine)) return;
         offset += next.length;
         const known = new Set(snapshot.items.map(id));
         set({ items: [...snapshot.items, ...next.filter((r) => !known.has(id(r)))], hasMore: next.length >= pageSize, loadingMore: false });
       } catch (err) {
-        if (mine === generation) set({ loadingMore: false, error: message(err) });
+        if (!stale(mine)) set({ loadingMore: false, error: message(err) });
       }
     },
   };
