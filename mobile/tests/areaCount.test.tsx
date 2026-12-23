@@ -992,11 +992,12 @@ describe("a callback reads who owns the card when it runs, before any redraw", (
     const h = await uncertainSave();
     for (const change of changes) await change();
     await h.reject();
-    expect(h.lookup).not.toHaveBeenCalled();
-    expect(screen.queryByText(/Checking the count/)).toBeNull();
+    expect(h.lookup).not.toHaveBeenCalled(); // nothing is read out of view
     if (name !== "blurred") return recovered();
     screenFocus.current = true;
-    await act(() => returnToScreen());
+    await act(async () => returnToScreen());
+    expect(h.lookup).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Checking the count/)).toBeNull();
     expect(screen.getByText("Check the current count for Shiraz before you count it again.")).toBeTruthy();
     expect(saveButton().getAttribute("aria-disabled")).toBe("true");
   });
@@ -1011,7 +1012,93 @@ describe("a callback reads who owns the card when it runs, before any redraw", (
     if (name === "blurred") blur();
     await act(async () => find());
     expect(screen.queryAllByText(/Shiraz: 6 kg/)).toHaveLength(shown);
-    expect(screen.queryByText("Checking the count for Shiraz.")).toBeNull();
+    expect(screen.queryAllByText("Checking the count for Shiraz.")).toHaveLength(1 - shown); // dropped: still to be read
+  });
+
+  const stored = { sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i1", ingredientName: "Shiraz", rawQty: 6, countedUnit: "kg" };
+  const instruction = "Check the current count for Shiraz before you count it again.";
+
+  /** Save Shiraz, leave, then let the write reject. `wrote` puts the row on the phone first. */
+  async function rejectOutOfView(wrote: boolean) {
+    const h = await uncertainSave();
+    blur();
+    await h.reject();
+    if (wrote) await h.store.put({ id: "w1", type: "count.saveLine", command: stored, status: "SAVED_LOCAL", userId: 1, createdAt: 1, updatedAt: 1, attempts: 0 } as never);
+    const back = () => act(async () => ((screenFocus.current = true), returnToScreen()));
+    return { ...h, back };
+  }
+
+  // Columns: saveCount, real enqueue, count put, rows left, outbox reads made on return.
+  it.each([
+    ["committed", [1, 1, 1, 1, 0]],
+    ["no write", [1, 1, 0, 0, 0]],
+    ["unknown", [1, 1, 1, 1, 1]],
+    ["unknown, row pruned", [1, 1, 1, 0, 1]],
+  ])("%s: settles out of view, then on return says only what is proven", async (outcome, counts) => {
+    const h = await draft();
+    const fail = () => {
+      throw new Error("disk full");
+    };
+    const real = h.outbox.enqueue;
+    const enqueue = vi.spyOn(h.outbox, "enqueue");
+    const put = vi.spyOn(h.store, "put");
+    if (outcome === "committed") h.outbox.subscribe(fail); // throws after the write is confirmed
+    if (outcome === "no write") enqueue.mockImplementationOnce((...args) => (vi.spyOn(h.rows, "values").mockImplementationOnce(fail), real(...args)));
+    if (outcome.startsWith("unknown")) put.mockImplementationOnce(async (row) => (h.rows.set(row.id, { ...row }), fail()));
+    type("6");
+    fireEvent.click(saveButton());
+    blur();
+    await act(async () => new Promise((done) => setTimeout(done)));
+    if (outcome.endsWith("pruned")) h.rows.clear();
+    const lookup = vi.spyOn(h.outbox, "entriesFor");
+    const { AccessibilityInfo, Platform } = await import("react-native");
+    const native = AccessibilityInfo as unknown as { sendAccessibilityEvent?: unknown };
+    const [os, send, focus] = [Platform.OS, native.sendAccessibilityEvent, vi.fn()];
+    Platform.OS = "android"; // focus moves on a phone only
+    native.sendAccessibilityEvent = focus;
+    screenFocus.current = true;
+    await act(async () => returnToScreen());
+    [Platform.OS, native.sendAccessibilityEvent] = [os, send];
+    expect(focus).toHaveBeenCalledTimes(outcome.startsWith("unknown") ? 1 : 0); // once, when the read ends
+    expect([h.saveCount.mock.calls.length, enqueue.mock.calls.length, put.mock.calls.length, h.rows.size, lookup.mock.calls.length]).toEqual(counts);
+    expect(h.announce).not.toHaveBeenCalled();
+    if (outcome === "committed") return expect(screen.getByText("Bar · item 2 of 2")).toBeTruthy();
+    const check = screen.getByText(instruction);
+    expect(screen.queryByText(/Checking the count/)).toBeNull();
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+    if (outcome !== "unknown") return expect(screen.queryByText(/Shiraz: 6 kg/)).toBeNull();
+    const row = screen.getByText("Shiraz: 6 kg · Saved on this phone");
+    expect(row.parentElement).toBe(check.parentElement); // one group, the row first
+    expect(row.nextElementSibling).toBe(check);
+    expect(check.getAttribute("aria-live")).not.toBe("polite");
+  });
+
+  it("drops a read that lands after a second departure and never applies it", async () => {
+    const h = await rejectOutOfView(true);
+    const finish: Array<(rows: never) => void> = [];
+    h.lookup.mockImplementation(() => new Promise((resolve) => finish.push(resolve)));
+    await h.back();
+    blur();
+    await h.back(); // a second read starts while the first is still held
+    expect(finish).toHaveLength(2);
+    await act(async () => finish[0]([...h.rows.values()] as never)); // the old result
+    expect(screen.getByText("Checking the count for Shiraz.")).toBeTruthy();
+    await act(async () => finish[1]([] as never));
+    expect(screen.queryByText(/Checking the count|Shiraz: 6 kg/)).toBeNull();
+    expect(screen.getByText(instruction)).toBeTruthy();
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("shows recovery, and no row, when the claim changes while the return read is held", async () => {
+    const h = await rejectOutOfView(true);
+    let finish = () => {};
+    h.lookup.mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve([...h.rows.values()] as never))));
+    await h.back();
+    h.api.activeSession.mockResolvedValue({ ...(await h.api.activeSession()), categories: [{ categoryName: "Bar", categoryStatus: "IN_PROGRESS", claimedByUserId: 1, claimRevision: 3 }] } as never);
+    await act(() => h.counts.refresh());
+    await act(async () => finish());
+    expect(screen.getByText("Check the count for Shiraz before you rely on it.")).toBeTruthy();
+    expect(screen.queryByText(/Shiraz: 6 kg|Checking/)).toBeNull();
   });
 
   it.each([["blurred", blur], ["another area", moveRoute], ["replaced store", replaceStore]])("Discard before moving on, %s: does not move", async (_, change) => {

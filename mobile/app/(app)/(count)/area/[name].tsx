@@ -110,6 +110,11 @@ export default function AreaCount() {
   // Saves nobody can vouch for. Save stays off for that ingredient and claim while this editor is mounted.
   const unknown = useRef(new Map<string, string | null>()); // each value is its status line
   const [, setReads] = useState(0);
+  // Uncertain Saves whose outbox read has not landed while this editor was in view. Each return reads again.
+  const reads = useRef(new Map<string, { name: string; match: () => Promise<Answer | undefined> }>());
+  const away = useRef(new Set<string>()); // marks set out of view: focus moves to their lines, so no live region
+  const readEnded = useRef("");
+  const lines = useRef<ComponentRef<typeof View>>(null);
   const markKey = (id: string) => `${scopeNow()}|${id}`;
   const called = useRef(new Set<string>()); // ingredients this screen has called saveCount for
   const isStale = () => otherScope() || (view.mode === "count" && (!!view.stale || !store.getSnapshot().claims[name] || scopeNow() !== view.scope));
@@ -189,8 +194,38 @@ export default function AreaCount() {
   }, [stale]);
   // A Save that succeeded out of view moves on when the chef is back, from the sheet as it is then.
   const saved = useRef<Extract<Editor, { mode: "count" }> | null>(null);
+  /** Reads what the phone holds for that Save. Only the latest read, landing on the card's owner, counts. */
+  const read = (key: string) => {
+    const asked = reads.current.get(key);
+    if (!asked) return;
+    const mine = { ...asked };
+    reads.current.set(key, mine);
+    void mine.match().catch(() => undefined).then((found) => {
+      if (reads.current.get(key) !== mine) return; // a later return has asked again
+      const owner = ownerState();
+      if (owner === "inactive") return; // dropped: the next return reads again
+      reads.current.delete(key);
+      if (owner === "own") {
+        unknown.current.set(key, found ? `${mine.name}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null);
+        readEnded.current = key;
+      }
+      setReads((n) => n + 1);
+    });
+  };
+  useEffect(() => {
+    const key = readEnded.current;
+    readEnded.current = "";
+    if (away.current.has(key) && view.mode === "count" && key === markKey(view.item.ingredientId) && Platform.OS !== "web" && lines.current) {
+      AccessibilityInfo.sendAccessibilityEvent(lines.current, "focus");
+    }
+  });
   const onReturn = useRef(() => {});
   onReturn.current = () => {
+    if (reads.current.size > 0) {
+      const now = ownerState();
+      if (now === "own") [...reads.current.keys()].forEach(read);
+      else if (now === "changed") setReads((n) => n + 1);
+    }
     const done = saved.current;
     const owner = done && ownerState();
     if (!done || owner === "inactive") return;
@@ -358,19 +393,13 @@ export default function AreaCount() {
     const lost = failure instanceof SaveUnknownError;
     // Ownership first: only the editor that still owns the card may read the outbox about it.
     const after = ownerState();
-    if (failure instanceof SaveUnknownError && after === "own") {
+    if (failure instanceof SaveUnknownError && after !== "changed") {
       unknown.current.set(key, `Checking the count for ${item.ingredientName}.`);
-      void failure
-        .match()
-        .catch(() => undefined)
-        .then((found) => {
-          const line = found && ownerState() === "own" ? `${item.ingredientName}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null;
-          unknown.current.set(key, line);
-          setReads((n) => n + 1);
-        });
-    }
+      reads.current.set(key, { name: item.ingredientName, match: failure.match });
+      if (after === "own") read(key);
+      else away.current.add(key); // read when the chef is back
+    } else if (after === "inactive" && failure) unknown.current.set(key, null); // nothing was written
     // Out of view: hold a success until the chef is back. A failure stays unresolved, so Save stays off.
-    if (after === "inactive" && failure) unknown.current.set(key, null);
     if (after === "inactive" && shown.current === view) {
       if (!failure) return void (saved.current = view); // still busy, so Save stays off
       setBusy(false);
@@ -421,8 +450,12 @@ export default function AreaCount() {
           </CardTransition>
           {message ? <Text variant="error" accessibilityLiveRegion="polite">{message}</Text> : null}
 
-          {held ? <Text variant="muted">{held}</Text> : null}
-          {marked ? <Text variant="error" accessibilityLiveRegion="polite">{check}</Text> : <Keypad entry={entry} onKey={onKey} />}
+          {marked ? (
+            <View ref={lines} accessible tabIndex={-1} style={{ gap: space.lg }}>
+              {held ? <Text variant="muted">{held}</Text> : null}
+              <Text variant="error" accessibilityLiveRegion={away.current.has(markKey(item.ingredientId)) ? "none" : "polite"}>{check}</Text>
+            </View>
+          ) : <Keypad entry={entry} onKey={onKey} />}
           {!marked && (view.changedFrom !== undefined || earlier) ? (
             <Text>
               {value !== null
