@@ -356,21 +356,23 @@ export default function AreaCount() {
       failure = err ?? new Error();
     }
     const lost = failure instanceof SaveUnknownError;
-    if (failure instanceof SaveUnknownError) {
+    // Ownership first: only the editor that still owns the card may read the outbox about it.
+    const after = ownerState();
+    if (failure instanceof SaveUnknownError && after === "own") {
       unknown.current.set(key, `Checking the count for ${item.ingredientName}.`);
       void failure
         .match()
         .catch(() => undefined)
         .then((found) => {
-          unknown.current.set(key, found ? `${item.ingredientName}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null);
+          const line = found && ownerState() === "own" ? `${item.ingredientName}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null;
+          unknown.current.set(key, line);
           setReads((n) => n + 1);
         });
     }
-    const after = ownerState();
-    // Out of view: hold a success until the chef is back, and never offer a failed Save again.
+    // Out of view: hold a success until the chef is back. A failure stays unresolved, so Save stays off.
+    if (after === "inactive" && failure) unknown.current.set(key, null);
     if (after === "inactive" && shown.current === view) {
       if (!failure) return void (saved.current = view); // still busy, so Save stays off
-      if (!lost) unknown.current.set(key, null);
       setBusy(false);
       setEntry("");
       setMessage(null);

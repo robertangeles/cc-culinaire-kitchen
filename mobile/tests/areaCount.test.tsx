@@ -937,11 +937,15 @@ describe("a callback reads who owns the card when it runs, before any redraw", (
 
   it.each([["a committed move to another screen", blur], ["this route's area changing", moveRoute], ["a replaced store", replaceStore]])("Save after %s writes nothing", async (_, change) => {
     const h = await draft();
+    const enqueue = vi.spyOn(h.outbox, "enqueue");
     type("42");
     await change();
+    // Both stores are watched before the tap. Without a replacement these are the first store again.
+    const now = { ...harness };
+    const spies = [h.saveCount, enqueue, vi.spyOn(now.store, "saveCount"), vi.spyOn(now.outbox, "enqueue")];
     await act(async () => void fireEvent.click(saveButton()));
-    const replacement = vi.spyOn(harness.store, "saveCount");
-    expect([h.saveCount.mock.calls.length, h.rows.size, replacement.mock.calls.length]).toEqual([0, 0, 0]);
+    expect(spies.map((s) => s.mock.calls.length)).toEqual([0, 0, 0, 0]);
+    expect([h.rows.size, (await now.outbox.entriesFor("S1", "Bar")).length]).toEqual([0, 0]);
     nothingMoved();
     if (change !== blur) return recovered();
     screenFocus.current = true; // the control: back in view, the same button saves once
@@ -963,11 +967,51 @@ describe("a callback reads who owns the card when it runs, before any redraw", (
   it("a new editor on the replacement store saves there, and only there", async () => {
     const h = await draft();
     const next = await makeHarness();
+    const saveCount = vi.spyOn(next.counts, "saveCount");
     cleanup();
     render(<AreaCount />);
     type("42");
     await act(async () => void fireEvent.click(saveButton()));
-    expect([h.rows.size, next.rows.size]).toEqual([0, 1]);
+    expect([h.saveCount.mock.calls.length, h.rows.size, saveCount.mock.calls.length]).toEqual([0, 0, 1]);
+    expect([...next.rows.values()].map((r) => r.command)).toMatchObject([{ sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i1", rawQty: 42, countedUnit: "kg" }]);
+  });
+
+  /** Tap Save with the queue's write held, so the test can change the owner and then fail it. */
+  async function uncertainSave() {
+    const h = await draft();
+    let fail = () => {};
+    const put = vi.spyOn(h.store, "put").mockImplementationOnce(() => new Promise<void>((_, reject) => (fail = () => reject(new Error("disk full")))));
+    const lookup = vi.spyOn(h.outbox, "entriesFor");
+    type("6");
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(put).toHaveBeenCalled());
+    return { ...h, lookup, reject: () => act(async () => (fail(), new Promise((done) => setTimeout(done)))) };
+  }
+
+  it.each([["blurred", [blur]], ["blurred, store replaced", [blur, replaceStore]]])("an uncertain Save settling %s reads nothing and stays off", async (name, changes) => {
+    const h = await uncertainSave();
+    for (const change of changes) await change();
+    await h.reject();
+    expect(h.lookup).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Checking the count/)).toBeNull();
+    if (name !== "blurred") return recovered();
+    screenFocus.current = true;
+    await act(() => returnToScreen());
+    expect(screen.getByText("Check the current count for Shiraz before you count it again.")).toBeTruthy();
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it.each([["still in view", 1], ["blurred", 0]])("a row found by the check, %s: shown %i time(s)", async (name, shown) => {
+    const h = await uncertainSave();
+    let find = () => {};
+    const row = { command: { sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i1", rawQty: 6, countedUnit: "kg" }, status: "PENDING" };
+    h.lookup.mockReturnValueOnce(new Promise((resolve) => (find = () => resolve([row] as never))));
+    await h.reject();
+    expect(screen.getByText("Checking the count for Shiraz.")).toBeTruthy();
+    if (name === "blurred") blur();
+    await act(async () => find());
+    expect(screen.queryAllByText(/Shiraz: 6 kg/)).toHaveLength(shown);
+    expect(screen.queryByText("Checking the count for Shiraz.")).toBeNull();
   });
 
   it.each([["blurred", blur], ["another area", moveRoute], ["replaced store", replaceStore]])("Discard before moving on, %s: does not move", async (_, change) => {
