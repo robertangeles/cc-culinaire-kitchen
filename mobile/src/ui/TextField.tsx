@@ -21,7 +21,7 @@ export function TextField({ label, trailing, ...input }: TextInputProps & { labe
         <TextInput
           {...caret(c)}
           accessibilityLabel={label}
-          placeholderTextColor="#A8A39A"
+          placeholderTextColor={c.textMuted}
           {...input}
           onFocus={(e) => {
             setFocused(true);
