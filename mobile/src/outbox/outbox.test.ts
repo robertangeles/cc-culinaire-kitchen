@@ -40,6 +40,24 @@ describe("enqueue", () => {
     expect(rows()[0]).toMatchObject({ status: "SAVED_LOCAL", userId: 1, attempts: 0, command: { rawQty: 3, ingredientName: "Shiraz" } });
   });
 
+  it("reports its own write: started, then confirmed, even when a listener throws", async () => {
+    const { outbox, store } = setup();
+    const report = async () => {
+      const writes: boolean[] = [];
+      await outbox.enqueue(line(), (done) => writes.push(done)).catch(() => {});
+      return writes;
+    };
+    vi.spyOn(store, "list").mockRejectedValueOnce(new Error("cannot open"));
+    expect(await report()).toEqual([]);
+    vi.spyOn(store, "put").mockRejectedValueOnce(new Error("disk full"));
+    expect(await report()).toEqual([false]);
+    outbox.subscribe(() => {
+      throw new Error("observer failed");
+    });
+    expect(await report()).toEqual([false, true]); // a new entry
+    expect(await report()).toEqual([false, true]); // folded into it
+  });
+
   it("refuses to queue when nobody is signed in", async () => {
     const { outbox } = setup(async () => {}, null);
     await expect(outbox.enqueue(line())).rejects.toThrow(/signed in/);

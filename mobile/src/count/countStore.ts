@@ -48,7 +48,7 @@ export interface CountStoreDeps {
   kick: () => void;
 }
 
-/** A Save failed and the phone could not be read back, so the count may or may not be queued. */
+/** A Save's write started and never confirmed, so the count may or may not be queued. */
 export class SaveUnknownError extends Error {}
 
 const isOffline = (err: unknown) => err instanceof ApiError && (err.code === "network" || err.code === "timeout");
@@ -144,17 +144,13 @@ export function createCountStore({ api, kv, outbox, getUserId, locationId, kick 
       const claim = snapshot.claims[areaName];
       if (!session || !claim) throw new Error("Open this area before counting it.");
       const command = { sessionId: session.sessionId, categoryName: areaName, claimRevision: claim.claimRevision, ...count };
-      const queued = async () => (await outbox.entriesFor(command.sessionId, areaName)).filter((e) => e.command.ingredientId === command.ingredientId).at(-1);
-      const before = JSON.stringify(await queued());
+      const write: { done?: boolean } = {};
       try {
-        await outbox.enqueue(command);
+        await outbox.enqueue(command, (done) => (write.done = done));
       } catch (err) {
-        // Resolving means the count is on the phone and rejecting means it is not. A listener that throws after
-        // the write would break that, so look. If the phone cannot be read either, say that nobody knows.
-        const after = await queued().catch(() => {
-          throw new SaveUnknownError();
-        });
-        if (JSON.stringify(after) === before || after?.command.rawQty !== command.rawQty || after.command.countedUnit !== command.countedUnit) throw err;
+        // Only this Save's own write is proof. A row on the phone, or the lack of one, can be another's.
+        if (write.done === false) throw new SaveUnknownError(); // started and never confirmed
+        if (!write.done) throw err; // never started
       }
       await loadEntries().catch(() => {}); // the count is on the phone: a failed reload is not a failed save
       kick();
