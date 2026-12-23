@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 
 /**
  * The "that's a move, not usage" guardrail.
@@ -200,5 +200,99 @@ describe("ConsumptionLogger — move-not-usage guardrail", () => {
     fireEvent.change(screen.getByPlaceholderText("Filter items..."), { target: { value: "Shiraz" } });
 
     expect((await screen.findByRole("button", { name: /Shiraz/ })).hasAttribute("disabled")).toBe(true);
+  });
+});
+
+describe("ConsumptionLogger — success flash timer", () => {
+  const FLASH = /logged successfully/i;
+
+  /** Same flow as fillEntry, synchronous so it works under fake timers. */
+  function fillSync(qty = "4") {
+    fireEvent.click(screen.getByRole("button", { name: "Kitchen" }));
+    fireEvent.change(screen.getByPlaceholderText("Filter items..."), { target: { value: "Shiraz" } });
+    fireEvent.click(screen.getByRole("button", { name: /Shiraz/ }));
+    fireEvent.change(screen.getByPlaceholderText("0.0"), { target: { value: qty } });
+  }
+
+  async function saveOne() {
+    fillSync();
+    await act(async () => {
+      submit();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // Let the 50 ms focus timers drain so only the success timer is left.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60);
+    });
+  }
+
+  beforeEach(() => {
+    mockItems = [item()];
+    logConsumption.mockClear();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it("cancels the timer on unmount", async () => {
+    const { unmount } = render(<ConsumptionLogger />);
+    await saveOne();
+    expect(screen.getByText(FLASH)).toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(1);
+
+    unmount();
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("shows the message at 1499 ms and clears it at 1500 ms while mounted", async () => {
+    render(<ConsumptionLogger />);
+    fillSync();
+    await act(async () => {
+      submit();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText(FLASH)).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1499);
+    });
+    expect(screen.getByText(FLASH)).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.queryByText(FLASH)).not.toBeInTheDocument();
+  });
+
+  it("rapid repeated logs keep the latest message for its full 1500 ms", async () => {
+    render(<ConsumptionLogger />);
+    fillSync();
+    await act(async () => {
+      submit();
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByText(FLASH)).toBeInTheDocument();
+
+    // Second log at t=1000. The first timer would have fired at t=1500.
+    fillSync();
+    await act(async () => {
+      submit();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // t=1000+1499 = 2499: still visible (first timer is long past).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1499);
+    });
+    expect(screen.getByText(FLASH)).toBeInTheDocument();
+
+    // t=2500: cleared.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.queryByText(FLASH)).not.toBeInTheDocument();
   });
 });
