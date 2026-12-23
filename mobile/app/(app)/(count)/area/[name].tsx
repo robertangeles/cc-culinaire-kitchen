@@ -38,13 +38,14 @@ export default function AreaCount() {
   const items = snap.sheets.find((s) => s.categoryName === name)?.items ?? [];
   const answers = store.answers(name);
   /**
-   * The answer from this stock take and this claim, the only kind that may fill the entry. Read when called:
-   * a Save that outlives a refresh must not fill in numbers from before it.
+   * This phone's answer from this stock take and claim, the only kind that may fill the entry. Server lines
+   * carry no claim number, so they are shown as words only. Read when called: a Save that outlives a refresh
+   * must not fill in numbers from before it.
    */
   const inScope = (id: string) => {
-    const { session, claims, serverLines, entries } = store.getSnapshot();
+    const { session, claims, entries } = store.getSnapshot();
     const mine = (entries[name] ?? []).filter((e) => e.command.sessionId === session?.sessionId && e.command.claimRevision === claims[name]?.claimRevision);
-    return buildAnswers(serverLines[name] ?? [], mine).get(id);
+    return buildAnswers([], mine).get(id);
   };
   const prefill = (of: SheetItem) => {
     const saved = inScope(of.ingredientId);
@@ -185,7 +186,7 @@ export default function AreaCount() {
   const current = scoped ?? answers.get(item.ingredientId);
   const value = parseEntry(entry);
   const unit = view.item.countUnit;
-  // Shown as words only: a count from an earlier claim, or in another unit.
+  // Shown as words only: a count not proven to be from this claim, or in another unit.
   const earlier = current && (!scoped || !sameUnit(current, view.item)) ? current : undefined;
 
   const onKey = (key: Key) => {

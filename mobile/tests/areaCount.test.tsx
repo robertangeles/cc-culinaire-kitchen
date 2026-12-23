@@ -382,9 +382,27 @@ describe("a count never changes unit", () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
+  // A server line carries no claim number, so it cannot be proven to belong to this claim.
+  it("never fills the entry from a server line kept across a claim change", async () => {
+    const { counts, api, outbox } = await makeHarness({ api: { areaLines: vi.fn(async () => [{ ingredientId: "i2", rawQty: 7, countedUnit: "L" }]) } });
+    const enqueue = vi.spyOn(outbox, "enqueue");
+    render(<AreaCount />);
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    const session = counts.getSnapshot().session!;
+    api.activeSession.mockResolvedValue({ ...session, categories: session.categories.map((c) => ({ ...c, claimRevision: 3 })) });
+    await act(() => counts.refresh());
+    fireEvent.click(screen.getByRole("button", { name: /^Gin:/ }));
+    expect(screen.getByLabelText("Gin, L, nothing typed")).toBeTruthy();
+    expect(screen.getByText("Saved earlier: 7 L · Accepted")).toBeTruthy();
+    await act(async () => void fireEvent.click(saveButton()));
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it("does not fill the next item from the old stock take when it changes during a Save", async () => {
     const areaLines = vi.fn().mockResolvedValueOnce([{ ingredientId: "i2", rawQty: 7, countedUnit: "L" }]).mockResolvedValue([]);
     const { counts, api, outbox } = await makeHarness({ api: { areaLines } });
+    // This phone's own S1 count: the only kind that can fill an entry, so the S2 check has something to refuse.
+    await outbox.enqueue({ sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i2", ingredientName: "Gin", rawQty: 7, countedUnit: "L" });
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     const real = outbox.enqueue;
