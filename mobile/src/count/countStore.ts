@@ -49,7 +49,12 @@ export interface CountStoreDeps {
 }
 
 /** A Save's write started and never confirmed, so the count may or may not be queued. */
-export class SaveUnknownError extends Error {}
+export class SaveUnknownError extends Error {
+  /** Reads what the phone holds with this Save's numbers. A match proves the row, never which tap wrote it. */
+  constructor(readonly match: () => Promise<Answer | undefined>) {
+    super();
+  }
+}
 
 const isOffline = (err: unknown) => err instanceof ApiError && (err.code === "network" || err.code === "timeout");
 
@@ -149,7 +154,13 @@ export function createCountStore({ api, kv, outbox, getUserId, locationId, kick 
         await outbox.enqueue(command, (done) => (write.done = done));
       } catch (err) {
         // Only this Save's own write is proof. A row on the phone, or the lack of one, can be another's.
-        if (write.done === false) throw new SaveUnknownError(); // started and never confirmed
+        if (write.done === false) { // started and never confirmed
+          throw new SaveUnknownError(async () => {
+            const rows = await outbox.entriesFor(command.sessionId, areaName);
+            const same = rows.filter(({ command: c }) => c.claimRevision === command.claimRevision && c.rawQty === command.rawQty && c.countedUnit === command.countedUnit);
+            return buildAnswers([], same).get(command.ingredientId);
+          });
+        }
         if (!write.done) throw err; // never started
       }
       await loadEntries().catch(() => {}); // the count is on the phone: a failed reload is not a failed save

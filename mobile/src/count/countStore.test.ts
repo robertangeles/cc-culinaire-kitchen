@@ -123,29 +123,14 @@ describe("counting", () => {
     expect(counts.answers("Bar").get("i1")).toMatchObject({ rawQty: 6, saveState: "saved_on_phone" });
   });
 
-  // Save's promise is the screen's only evidence: resolved means queued, rejected means this Save wrote nothing,
-  // and SaveUnknownError means the write began and never confirmed.
+  // Resolved means queued, rejected means nothing was written, SaveUnknownError means unconfirmed.
   const shiraz = { ingredientId: "i1", ingredientName: "Shiraz", rawQty: 6, countedUnit: "kg" };
-  const broken = () => {
-    throw new Error("broken");
-  };
-  async function ready() {
-    const h = setup();
-    await h.counts.refresh();
-    return h;
-  }
-
-  it("rejects when the write never starts, leaving nothing on the phone and the sender alone", async () => {
-    const h = await ready();
-    vi.spyOn(h.store, "list").mockRejectedValueOnce(new Error("cannot open"));
-    await expect(h.counts.saveCount("Bar", shiraz)).rejects.toThrow("cannot open");
-    expect([h.rows.size, h.kick.mock.calls.length]).toEqual([0, 0]);
-  });
+  const broken = () => { throw new Error("broken"); };
+  const ready = async () => { const h = setup(); await h.counts.refresh(); return h; };
 
   it("resolves and kicks the sender when only the reload after the write fails", async () => {
     const h = await ready();
-    vi.spyOn(h.outbox, "otherAccountPending").mockResolvedValueOnce(0).mockRejectedValueOnce(new Error("read failed"));
-    // (the first reload after a write is the outbox listener's, the second is Save's own)
+    vi.spyOn(h.outbox, "otherAccountPending").mockResolvedValueOnce(0) /* the listener's reload, then Save's own */.mockRejectedValueOnce(new Error("read failed"));
     await h.counts.saveCount("Bar", shiraz);
     expect([h.rows.size, h.kick.mock.calls.length]).toEqual([1, 1]);
   });

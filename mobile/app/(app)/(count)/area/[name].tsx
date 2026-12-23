@@ -67,7 +67,8 @@ export default function AreaCount() {
   shown.current = view;
   const used = useRef<Editor | null>(null);
   // Saves nobody can vouch for. Save stays off for that ingredient and claim while this editor is mounted.
-  const unknown = useRef(new Set<string>());
+  const unknown = useRef(new Map<string, string | null>()); // each value is its status line
+  const [, setReads] = useState(0);
   const markKey = (id: string) => `${store.getSnapshot().session?.sessionId}|${store.getSnapshot().claims[name]?.claimRevision}|${id}`;
 
   /** Opens that item, or the review list when there is none. */
@@ -79,13 +80,15 @@ export default function AreaCount() {
   };
   const index = view.mode === "count" ? items.findIndex((i) => i.ingredientId === view.item.ingredientId) : -1;
   const item = items[index];
-  const marked = !!item && unknown.current.has(markKey(item.ingredientId));
+  const held = view.mode === "count" ? unknown.current.get(markKey(view.item.ingredientId)) : undefined;
+  const marked = held !== undefined;
   // Latched: a later refresh that brings the item back must not put Save back under the chef's thumb.
   if (view.mode === "count" && !item && !view.removed && !busy) setView({ ...view, removed: true });
   const removed = view.mode === "count" && view.removed ? view.item : null;
   // A typed number that was not saved is never dropped silently: ask first.
-  const typed = view.mode === "count" && !marked && entry !== view.initial && parseEntry(entry) !== null;
-  const draft = view.mode !== "count" ? undefined : typed ? `${entry} ${view.item.countUnit}` : view.lost;
+  const typed = view.mode === "count" && entry !== view.initial && parseEntry(entry) !== null;
+  // An unconfirmed card claims no draft: any "not saved" about it could be false.
+  const draft = view.mode !== "count" || marked ? undefined : typed ? `${entry} ${view.item.countUnit}` : view.lost;
   const unsaved = draft !== undefined;
   // A new unit starts a blank entry. What was typed stays only as words, in its old unit.
   if (view.mode === "count" && item && !view.removed && !busy && item.countUnit !== view.item.countUnit) {
@@ -225,7 +228,16 @@ export default function AreaCount() {
       failure = err ?? new Error();
     }
     const lost = failure instanceof SaveUnknownError;
-    if (lost) unknown.current.add(key);
+    if (failure instanceof SaveUnknownError) {
+      unknown.current.set(key, `Checking the count for ${item.ingredientName}.`);
+      void failure
+        .match()
+        .catch(() => undefined)
+        .then((found) => {
+          unknown.current.set(key, found ? `${item.ingredientName}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null);
+          setReads((n) => n + 1);
+        });
+    }
     setBusy(false);
     // The chef moved on while this was saving: leave the card now showing alone.
     if (shown.current !== view) return;
@@ -269,6 +281,7 @@ export default function AreaCount() {
           </CardTransition>
           {message ? <Text variant="error" accessibilityLiveRegion="polite">{message}</Text> : null}
 
+          {held ? <Text variant="muted">{held}</Text> : null}
           {marked ? <Text variant="error" accessibilityLiveRegion="polite">{check}</Text> : <Keypad entry={entry} onKey={onKey} />}
           {!marked && (view.changedFrom !== undefined || earlier) ? (
             <Text>
