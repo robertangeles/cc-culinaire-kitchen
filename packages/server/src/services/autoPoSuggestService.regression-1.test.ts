@@ -1,16 +1,14 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { config } from "dotenv";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { sql, inArray } from "drizzle-orm";
+import { db } from "../db/index.js";
+import { ingredient, organisation, supplier } from "../db/schema.js";
+import { disposableTestDbUrl } from "../utils/disposableTestDb.js";
+import { getAutoPoSuggestions } from "./autoPoSuggestService.js";
 
-config({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../../.env") });
-const { applyEnvPrefix } = await import("../utils/envShim.js");
-applyEnvPrefix();
-
-const { sql, inArray } = await import("drizzle-orm");
-const { db } = await import("../db/index.js");
-const { ingredient, organisation, supplier } = await import("../db/schema.js");
-const { getAutoPoSuggestions } = await import("./autoPoSuggestService.js");
+// This suite writes fixtures. It runs only against the throwaway database, and `db` connects
+// on first use, so a rejected target is never contacted.
+const testDbUrl = process.env.TENANT_IT === "1" ? disposableTestDbUrl(process.env) : null;
+if (testDbUrl) process.env.DATABASE_URL = testDbUrl;
 
 /**
  * Regression: ISSUE-002 — auto-PO suggestions leaked every tenant's catalogue.
@@ -41,16 +39,18 @@ let supplierId: string;
 let ingredientId: string;
 let otherIngredientId: string;
 
-async function seedTenant(label: string) {
-  const [org] = await db
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function seedTenant(tx: Tx, label: string) {
+  const [org] = await tx
     .insert(organisation)
     .values({ organisationName: `${TAG}-${label}`, joinKey: `${TAG}-${label}`, createdBy: 0 })
     .returning({ id: organisation.organisationId });
-  const [sup] = await db
+  const [sup] = await tx
     .insert(supplier)
     .values({ organisationId: org.id, supplierName: `${TAG}-supplier` })
     .returning({ id: supplier.supplierId });
-  const [ing] = await db
+  const [ing] = await tx
     .insert(ingredient)
     .values({
       organisationId: org.id,
@@ -64,19 +64,15 @@ async function seedTenant(label: string) {
   return { orgId: org.id, supplierId: sup.id, ingredientId: ing.id };
 }
 
-const dbAvailable = await (async () => {
-  try {
-    await db.execute(sql`SELECT 1`);
-    return true;
-  } catch {
-    return false;
-  }
-})();
-
-describe.runIf(dbAvailable)("getAutoPoSuggestions — tenant isolation (real DB)", () => {
+describe.runIf(testDbUrl)("getAutoPoSuggestions — tenant isolation (real DB)", () => {
   beforeAll(async () => {
-    ({ orgId: ORG_ID, supplierId, ingredientId } = await seedTenant("mine"));
-    ({ orgId: OTHER_ORG_ID, ingredientId: otherIngredientId } = await seedTenant("theirs"));
+    // One transaction: a failed insert leaves no fixture behind.
+    const [mine, theirs] = await db.transaction(async (tx) => [
+      await seedTenant(tx, "mine"),
+      await seedTenant(tx, "theirs"),
+    ]);
+    ({ orgId: ORG_ID, supplierId, ingredientId } = mine);
+    ({ orgId: OTHER_ORG_ID, ingredientId: otherIngredientId } = theirs);
   });
 
   afterAll(async () => {
