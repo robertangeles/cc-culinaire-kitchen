@@ -48,6 +48,9 @@ export interface CountStoreDeps {
   kick: () => void;
 }
 
+/** A Save failed and the phone could not be read back, so the count may or may not be queued. */
+export class SaveUnknownError extends Error {}
+
 const isOffline = (err: unknown) => err instanceof ApiError && (err.code === "network" || err.code === "timeout");
 
 export function createCountStore({ api, kv, outbox, getUserId, locationId, kick }: CountStoreDeps) {
@@ -140,8 +143,20 @@ export function createCountStore({ api, kv, outbox, getUserId, locationId, kick 
       const session = snapshot.session;
       const claim = snapshot.claims[areaName];
       if (!session || !claim) throw new Error("Open this area before counting it.");
-      await outbox.enqueue({ sessionId: session.sessionId, categoryName: areaName, claimRevision: claim.claimRevision, ...count });
-      await loadEntries(); // the caller reads answers() next, so the new entry must already be in
+      const command = { sessionId: session.sessionId, categoryName: areaName, claimRevision: claim.claimRevision, ...count };
+      const queued = async () => (await outbox.entriesFor(command.sessionId, areaName)).filter((e) => e.command.ingredientId === command.ingredientId).at(-1);
+      const before = JSON.stringify(await queued());
+      try {
+        await outbox.enqueue(command);
+      } catch (err) {
+        // Resolving means the count is on the phone and rejecting means it is not. A listener that throws after
+        // the write would break that, so look. If the phone cannot be read either, say that nobody knows.
+        const after = await queued().catch(() => {
+          throw new SaveUnknownError();
+        });
+        if (JSON.stringify(after) === before || after?.command.rawQty !== command.rawQty || after.command.countedUnit !== command.countedUnit) throw err;
+      }
+      await loadEntries().catch(() => {}); // the count is on the phone: a failed reload is not a failed save
       kick();
     },
 

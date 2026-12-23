@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { createCountStore } from "./countStore";
+import { createCountStore, SaveUnknownError } from "./countStore";
 import { createOutbox, type OutboxEntry, type OutboxStore } from "../outbox/outbox";
 import { ApiError } from "../api/client";
 import type { ActiveSession, AreaSheet, CountApi } from "./countApi";
@@ -121,6 +121,46 @@ describe("counting", () => {
     expect(counts.answers("Bar").get("i1")).toMatchObject({ rawQty: 4, saveState: "accepted" });
     await counts.saveCount("Bar", { ingredientId: "i1", ingredientName: "Shiraz", rawQty: 6, countedUnit: "kg" });
     expect(counts.answers("Bar").get("i1")).toMatchObject({ rawQty: 6, saveState: "saved_on_phone" });
+  });
+
+  // Save's promise is the screen's only evidence: resolved means queued, rejected means nothing was written.
+  const shiraz = { ingredientId: "i1", ingredientName: "Shiraz", rawQty: 6, countedUnit: "kg" };
+  const broken = () => {
+    throw new Error("broken");
+  };
+  async function ready() {
+    const h = setup();
+    await h.counts.refresh();
+    return h;
+  }
+
+  it("rejects when the write fails, leaving nothing on the phone and the sender alone", async () => {
+    const h = await ready();
+    vi.spyOn(h.rows, "set").mockImplementationOnce(broken);
+    await expect(h.counts.saveCount("Bar", shiraz)).rejects.toThrow("broken");
+    expect([h.rows.size, h.kick.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it("resolves and kicks the sender when only the reload after the write fails", async () => {
+    const h = await ready();
+    vi.spyOn(h.outbox, "otherAccountPending").mockResolvedValueOnce(0).mockRejectedValueOnce(new Error("read failed"));
+    // (the first reload after a write is the outbox listener's, the second is Save's own)
+    await h.counts.saveCount("Bar", shiraz);
+    expect([h.rows.size, h.kick.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it("resolves when a listener throws after the write", async () => {
+    const h = await ready();
+    h.outbox.subscribe(broken);
+    await h.counts.saveCount("Bar", shiraz);
+    expect([h.rows.size, h.kick.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it("says the outcome is unknown when the write rejects and the phone cannot be read", async () => {
+    const h = await ready();
+    vi.spyOn(h.rows, "set").mockImplementationOnce(broken);
+    vi.spyOn(h.outbox, "entriesFor").mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("read failed"));
+    await expect(h.counts.saveCount("Bar", shiraz)).rejects.toBeInstanceOf(SaveUnknownError);
   });
 });
 

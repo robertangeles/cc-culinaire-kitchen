@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { barSheet, makeHarness } from "./harness";
+import { ApiError } from "../src/api/client";
 import { reduceMotion, routerMock, searchParams } from "../testing/mocks";
 
 vi.mock("../src/count/CountProvider", async () => {
@@ -507,5 +508,65 @@ describe("one Save per card", () => {
     await atItem(2);
     expect(screen.queryByText("That count wasn't saved. Try again.")).toBeNull();
     expect([h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 1]);
+  });
+
+  it("never offers a retry while the listener's reload is still pending", async () => {
+    const h = await holdWrites();
+    let release!: (pending: number) => void;
+    vi.spyOn(h.outbox, "otherAccountPending")
+      .mockReturnValueOnce(new Promise<number>((resolve) => (release = resolve)))
+      .mockRejectedValueOnce(new Error("read failed"));
+    type("6");
+    await h.tap(1);
+    await h.writes[0]();
+    await atItem(2);
+    await act(async () => release(0));
+    expect(screen.queryByText("That count wasn't saved. Try again.")).toBeNull();
+    expect([h.saveCount.mock.calls.length, h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 1, 1]);
+    key("Review");
+    expect(screen.getByRole("button", { name: "Shiraz: 6 kg · Saved on this phone" })).toBeTruthy();
+  });
+
+  it("names an earlier count, and drops the offline promise, under a number that failed to save", async () => {
+    const h = await holdWrites();
+    h.api.activeSession.mockRejectedValue(new ApiError("network"));
+    await act(() => h.counts.refresh());
+    type("6");
+    await h.tap(1);
+    await h.writes[0]();
+    await atItem(2);
+    key("Previous");
+    key("Delete");
+    type("7");
+    await h.tap(1);
+    await h.writes[1](new Error("disk full"));
+    expect(screen.getByText("Saved earlier: 6 kg · Saved on this phone")).toBeTruthy();
+    expect(screen.getByText("You're offline.")).toBeTruthy();
+  });
+
+  it("keeps Save off, across Review and back, when nobody can tell whether the count saved", async () => {
+    const h = await holdWrites();
+    const read = vi.spyOn(h.outbox, "entriesFor");
+    h.api.activeSession.mockRejectedValue(new ApiError("network"));
+    await act(() => h.counts.refresh());
+    type("6");
+    await h.tap(1);
+    read.mockRejectedValueOnce(new Error("read failed"));
+    await h.writes[0](new Error("disk full"));
+    const check = "Check the current count for Shiraz before you count it again.";
+    const held = () => {
+      expect(screen.getByText(check)).toBeTruthy();
+      expect(screen.getByText("You're offline.")).toBeTruthy();
+      expect(screen.getByLabelText("Shiraz, kg, nothing typed")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "6" })).toBeNull();
+      expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+    };
+    held();
+    key("Review"); // nothing asks to discard a number that may be saved
+    expect(screen.getByText("You're offline.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Shiraz:/ }));
+    held();
+    await h.tap(1);
+    expect([h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 0]);
   });
 });
