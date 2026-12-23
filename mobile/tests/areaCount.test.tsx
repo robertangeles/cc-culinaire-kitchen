@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
-import { makeHarness } from "./harness";
+import { barSheet, makeHarness } from "./harness";
 import { reduceMotion, routerMock, searchParams } from "../testing/mocks";
 
 vi.mock("../src/count/CountProvider", async () => {
@@ -225,5 +225,56 @@ describe("review and submit", () => {
     fireEvent.click(row);
     await atItem(1);
     expect(screen.getByLabelText("Shiraz, kg, 0")).toBeTruthy();
+  });
+});
+
+
+describe("a sheet refresh while a count is typed", () => {
+  const items = [...barSheet.items, { ingredientId: "i3", ingredientName: "Flour", countUnit: "kg", alsoIn: [] }];
+  const [shiraz, gin, flour] = items;
+  const sheet = (rows: typeof items) => [{ ...barSheet, items: rows }];
+  const noSave = () => expect(screen.queryByRole("button", { name: "Save and next" })).toBeNull();
+
+  /** Type 42 L on Gin (item 2 of 3), then let a refresh replace the sheet. A second refresh restores it. */
+  async function typeThenRefresh(after: typeof items) {
+    const countSheets = vi.fn().mockResolvedValueOnce(sheet(items)).mockResolvedValueOnce(sheet(after)).mockResolvedValue(sheet(items));
+    const h = await makeHarness({ api: { countSheets } });
+    const enqueue = vi.spyOn(h.outbox, "enqueue");
+    render(<AreaCount />);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Gin" }));
+    type("42");
+    await act(() => h.counts.refresh());
+    return { ...h, enqueue };
+  }
+
+  it.each([
+    ["unchanged", items, "Bar · item 2 of 3"],
+    ["reordered", [gin, shiraz, flour], "Bar · item 1 of 3"],
+  ])("keeps Gin and saves only Gin when the sheet is %s", async (_, after, progress) => {
+    const { enqueue } = await typeThenRefresh(after);
+    expect(screen.getByText(progress)).toBeTruthy();
+    expect(screen.getByLabelText("Gin, L, 42")).toBeTruthy();
+    await act(async () => void fireEvent.click(saveButton()));
+    expect(enqueue.mock.calls).toEqual([[expect.objectContaining({ ingredientId: "i2", rawQty: 42, countedUnit: "L" })]]);
+  });
+
+  it.each([
+    ["another item takes its place", [shiraz, flour]],
+    ["its place no longer exists", [shiraz]],
+  ])("says Gin was removed and writes nothing when %s", async (_, after) => {
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    const { counts, enqueue } = await typeThenRefresh(after);
+    expect(screen.getByText("Gin is no longer on this sheet")).toBeTruthy();
+    expect(screen.getByText("42 L was not saved.")).toBeTruthy();
+    noSave();
+    await act(() => counts.refresh()); // Gin coming back does not bring Save back.
+    noSave();
+    fireEvent.click(screen.getByRole("button", { name: "Discard 42 L and review Bar" }));
+    const buttons = alert.mock.calls[0][2] as Array<{ text: string; onPress?: () => void }>;
+    act(() => buttons.find((b) => b.text === "Discard")!.onPress!());
+    expect(screen.getByText("Review Bar")).toBeTruthy();
+    expect(enqueue).not.toHaveBeenCalled();
+    alert.mockRestore();
   });
 });
