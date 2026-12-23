@@ -461,6 +461,7 @@ describe("account tab", () => {
 
 describe("shared card (#5321)", () => {
   it("fills with surface, keeps its border, and an Account row held only draws the outline", async () => {
+    await makeHarness(); // Account reads the outbox: without this the test passes only after another one set it.
     render(<Account />);
     const row = screen.getByRole("button", { name: "My details" });
     const card = css(row.parentElement as HTMLElement);
