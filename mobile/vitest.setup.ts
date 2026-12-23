@@ -28,7 +28,7 @@ vi.mock("react-native-svg", async () => {
   return { default: ({ children, style }: { children?: ReactNode; style?: object }) => createElement(View, { style }, children), Path: () => null };
 });
 vi.mock("expo-router", async () => {
-  const { routerMock, searchParams, focusEffects, screenFocus } = await import("./testing/mocks");
+  const { routerMock, searchParams, focusEffects, screenFocus, navigationMock } = await import("./testing/mocks");
   const { useEffect } = await import("react");
   // As the real hook: the effect runs when the screen is shown, and again each time it regains focus.
   const useFocusEffect = (effect: () => void) =>
@@ -37,7 +37,7 @@ vi.mock("expo-router", async () => {
       focusEffects.add(effect);
       return () => void focusEffects.delete(effect);
     }, [effect]);
-  return { useRouter: () => routerMock, useLocalSearchParams: () => searchParams.current, useFocusEffect };
+  return { useRouter: () => routerMock, useLocalSearchParams: () => searchParams.current, useFocusEffect, useNavigation: () => navigationMock, useRoute: () => ({ key: "screen" }) };
 });
 
 if (typeof window !== "undefined") {

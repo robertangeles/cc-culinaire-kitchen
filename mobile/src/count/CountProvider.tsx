@@ -6,6 +6,10 @@ import { createCountStore, type CountStore } from "./countStore";
 import { sqliteKv } from "../storage/kv";
 
 const Ctx = createContext<CountStore | null>(null);
+let latest: CountStore | null = null;
+
+/** The store the provider holds now. Read when called: an old callback must not wait for a redraw to learn of a new one. */
+export const currentCountStore = () => latest;
 
 /** One count store per location, downloading the open stock take as soon as it exists. */
 export function CountProvider({ locationId, children }: { locationId: string; children: ReactNode }) {
@@ -21,6 +25,7 @@ export function CountProvider({ locationId, children }: { locationId: string; ch
       }),
     [locationId],
   );
+  latest = store;
   useEffect(() => {
     void store.refresh();
     return () => store.dispose();

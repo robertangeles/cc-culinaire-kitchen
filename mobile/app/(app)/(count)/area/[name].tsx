@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { AccessibilityInfo, Alert, Platform, Pressable, ScrollView, View } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useNavigation, useRoute, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useCount } from "../../../../src/count/CountProvider";
+import { currentCountStore, useCount } from "../../../../src/count/CountProvider";
 import { session as signIn, useSession } from "../../../../src/runtime/appContext";
 import { SaveUnknownError } from "../../../../src/count/countStore";
 import { buildAnswers, firstUncounted, reviewRows, submitCheck, type Answer, type SaveState, type SheetItem } from "../../../../src/count/countFlow";
@@ -41,6 +41,15 @@ const ownerNow = () => {
   return s.phase === "ready" ? `${s.user.userId}|${s.location.storeLocationId}` : "";
 };
 
+/** A route param as `useLocalSearchParams` reads it. */
+const decoded = (value: string) => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
 /** Count one area item by item in shelf order, then review the whole area and submit it. */
 export default function AreaCount() {
   const { name } = useLocalSearchParams<{ name: string }>();
@@ -52,12 +61,18 @@ export default function AreaCount() {
   // This editor belongs to the account, location, store and area it opened under. Once one differs, or the stock
   // take counts by category, it is retired for good, review list included.
   const [bound] = useState(() => ({ owner: ownerNow(), store, name }));
-  const live = useRef({ store, name });
-  live.current = { store, name };
+  const navigation = useNavigation();
+  const { key: routeKey } = useRoute();
+  // For callbacks: committed navigator state can be ahead of the last render. During a render it can be behind,
+  // so the render's own `name` is checked as well.
+  const movedArea = () => {
+    const to = (navigation.getState()?.routes.find((r) => r.key === routeKey)?.params as { name?: string } | undefined)?.name;
+    return to !== undefined && decoded(to) !== bound.name;
+  };
   const left = useRef(false);
   const otherScope = () => {
     const take = bound.store.getSnapshot().session;
-    left.current ||= ownerNow() !== bound.owner || live.current.store !== bound.store || live.current.name !== bound.name
+    left.current ||= ownerNow() !== bound.owner || currentCountStore() !== bound.store || name !== bound.name || movedArea()
       || (!!take && take.countMode !== "AREA");
     return left.current;
   };
@@ -98,11 +113,22 @@ export default function AreaCount() {
   const markKey = (id: string) => `${scopeNow()}|${id}`;
   const called = useRef(new Set<string>()); // ingredients this screen has called saveCount for
   const isStale = () => otherScope() || (view.mode === "count" && (!!view.stale || !store.getSnapshot().claims[name] || scopeNow() !== view.scope));
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => void (mounted.current = false);
+  }, []);
+  /** Read when called. `inactive` is the right scope on a screen the chef has left. */
+  const ownerState = () => (isStale() ? "changed" : mounted.current && navigation.isFocused() ? "own" : "inactive");
   /**
    * A callback from a replaced card, or one whose scope is gone, only redraws. A Discard prompt left open
-   * stays retired even when the old session and claim come back.
+   * stays retired even when the old session and claim come back. A screen out of view does nothing.
    */
-  const guard = (action: () => void) => () => (shown.current !== view || isStale() ? setReads((n) => n + 1) : action());
+  const guard = (action: () => void) => () => {
+    const owner = shown.current !== view ? "changed" : ownerState();
+    if (owner === "changed") setReads((n) => n + 1);
+    else if (owner === "own") action();
+  };
 
   /** Opens that item, or the review list when there is none. */
   const goTo = (next: SheetItem | undefined) => {
@@ -145,7 +171,7 @@ export default function AreaCount() {
     guard(() => {
       if (!unsaved) return action();
       Alert.alert("Discard the number you typed?", "It has not been saved.", [
-        { text: "Keep typing", style: "cancel" },
+        { text: "Keep typing", style: "cancel", onPress: guard(() => {}) },
         { text: "Discard", style: "destructive", onPress: guard(action) },
       ]);
     })();
@@ -155,12 +181,27 @@ export default function AreaCount() {
   const gone = removed ? `${removed.ingredientName} is no longer on this sheet` : null;
   const lost = removed ? draft : undefined;
   useEffect(() => {
-    if (gone) AccessibilityInfo.announceForAccessibility(lost ? `${gone}. ${lost} was not saved.` : gone);
+    if (gone && ownerState() === "own") AccessibilityInfo.announceForAccessibility(lost ? `${gone}. ${lost} was not saved.` : gone);
   }, [gone]);
   const recovery = useRef<ComponentRef<typeof View>>(null);
   useEffect(() => {
     if (stale && Platform.OS !== "web" && recovery.current) AccessibilityInfo.sendAccessibilityEvent(recovery.current, "focus");
   }, [stale]);
+  // A Save that succeeded out of view moves on when the chef is back, from the sheet as it is then.
+  const saved = useRef<Extract<Editor, { mode: "count" }> | null>(null);
+  const onReturn = useRef(() => {});
+  onReturn.current = () => {
+    const done = saved.current;
+    const owner = done && ownerState();
+    if (!done || owner === "inactive") return;
+    saved.current = null;
+    setBusy(false);
+    if (owner !== "own" || shown.current !== done) return;
+    const rows = store.getSnapshot().sheets.find((s) => s.categoryName === name)?.items ?? [];
+    const at = rows.findIndex((i) => i.ingredientId === done.item.ingredientId);
+    goTo(at < 0 ? undefined : rows[at + 1]);
+  };
+  useFocusEffect(useCallback(() => onReturn.current(), []));
 
   // Ahead of every other view: nothing from the old card, no digits and no retry.
   if (stale) {
@@ -198,7 +239,7 @@ export default function AreaCount() {
     // No digits or name in the prompt: it can outlive the scope they were typed in.
     const confirm = guard(() =>
       Alert.alert("Discard the number you typed?", "It has not been saved.", [
-        { text: "Keep", style: "cancel" },
+        { text: "Keep", style: "cancel", onPress: guard(() => {}) },
         { text: "Discard", style: "destructive", onPress: exit },
       ]));
     return (
@@ -300,8 +341,9 @@ export default function AreaCount() {
     // The sheet may have changed since this button was drawn.
     const now = store.getSnapshot().sheets.find((s) => s.categoryName === name)?.items.find((i) => i.ingredientId === item.ingredientId);
     // saveCount reads the session and claim at call time: a stale tap would queue the old number under the new ones.
-    if (isStale()) return setReads((n) => n + 1);
-    if (value === null || now?.countUnit !== unit) return;
+    const owner = ownerState();
+    if (owner === "changed") return setReads((n) => n + 1);
+    if (owner === "inactive" || value === null || now?.countUnit !== unit) return;
     const next = items[index + 1];
     used.current = view;
     const key = markKey(item.ingredientId);
@@ -314,19 +356,31 @@ export default function AreaCount() {
       failure = err ?? new Error();
     }
     const lost = failure instanceof SaveUnknownError;
-    if (failure instanceof SaveUnknownError) {
+    // Ownership first: only the editor that still owns the card may read the outbox about it.
+    const after = ownerState();
+    if (failure instanceof SaveUnknownError && after === "own") {
       unknown.current.set(key, `Checking the count for ${item.ingredientName}.`);
       void failure
         .match()
         .catch(() => undefined)
         .then((found) => {
-          unknown.current.set(key, found ? `${item.ingredientName}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null);
+          const line = found && ownerState() === "own" ? `${item.ingredientName}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null;
+          unknown.current.set(key, line);
           setReads((n) => n + 1);
         });
     }
+    // Out of view: hold a success until the chef is back. A failure stays unresolved, so Save stays off.
+    if (after === "inactive" && failure) unknown.current.set(key, null);
+    if (after === "inactive" && shown.current === view) {
+      if (!failure) return void (saved.current = view); // still busy, so Save stays off
+      setBusy(false);
+      setEntry("");
+      setMessage(null);
+      return setView({ ...view, initial: "" });
+    }
     setBusy(false);
     // The chef moved on, or the scope did, while this was saving: say and move nothing.
-    if (shown.current !== view || isStale()) return;
+    if (shown.current !== view || after !== "own") return;
     if (!failure) {
       AccessibilityInfo.announceForAccessibility("Saved on this phone");
       return goTo(next);
