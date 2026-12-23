@@ -1094,7 +1094,7 @@ describe("a callback reads who owns the card when it runs, before any redraw", (
     let finish = () => {};
     h.lookup.mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve([...h.rows.values()] as never))));
     await h.back();
-    h.api.activeSession.mockResolvedValue({ ...(await h.api.activeSession()), categories: [{ categoryName: "Bar", categoryStatus: "IN_PROGRESS", claimedByUserId: 1, claimRevision: 3 }] } as never);
+    h.api.activeSession.mockResolvedValue({ ...h.counts.getSnapshot().session, categories: [{ categoryName: "Bar", categoryStatus: "IN_PROGRESS", claimedByUserId: 1, claimRevision: 3 }] } as never);
     await act(() => h.counts.refresh());
     await act(async () => finish());
     expect(screen.getByText("Check the count for Shiraz before you rely on it.")).toBeTruthy();
