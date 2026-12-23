@@ -828,7 +828,7 @@ describe("a draft does not outlive its stock take or claim", () => {
     expect([h.saveCount.mock.calls.length, h.rows.size, h.announce.mock.calls.length]).toEqual([1, 1, 0]);
   });
 
-  it("retires the review list too, and its old Submit sends nothing", async () => {
+  it.each(["before", "during"])("retires the review list too when the account changes %s a Submit", async (when) => {
     const h = await watched();
     key("Review");
     const { Alert } = await import("react-native");
@@ -841,11 +841,15 @@ describe("a draft does not outlive its stock take or claim", () => {
     }
     await act(() => h.outbox.drain());
     await waitFor(() => expect(screen.getByRole("button", { name: "Submit area" }).getAttribute("aria-disabled")).not.toBe("true"));
-    signIn.set(2, "L1", true);
+    let release = () => {};
+    h.api.submitArea.mockImplementation(() => new Promise((resolve) => (release = () => resolve({ ok: true }))));
+    if (when === "before") signIn.set(2, "L1", true);
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Submit area" })));
+    if (when === "during") signIn.set(2, "L1", true);
+    await act(async () => (release(), new Promise((done) => setTimeout(done))));
     expect(screen.getByText("Counting has changed")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Submit|Shiraz/ })).toBeNull();
-    expect(h.api.submitArea).not.toHaveBeenCalled();
+    expect([h.api.submitArea.mock.calls.length, routerMock.replace.mock.calls.length]).toEqual([when === "before" ? 0 : 1, 0]);
     alert.mockRestore();
   });
 
