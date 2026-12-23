@@ -2,13 +2,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { Profiler, useSyncExternalStore } from "react";
-import { barSheet, makeHarness } from "./harness";
+import { barSheet, harness, makeHarness } from "./harness";
 import { ApiError } from "../src/api/client";
-import { reduceMotion, routerMock, searchParams } from "../testing/mocks";
+import { navigationMock, reduceMotion, returnToScreen, routerMock, screenFocus, searchParams } from "../testing/mocks";
 
 vi.mock("../src/count/CountProvider", async () => {
   const { harness } = await import("./harness");
   return {
+    currentCountStore: () => harness.store,
     useCount: () => {
       const snap = useSyncExternalStore(harness.store.subscribe, harness.store.getSnapshot);
       return { store: harness.store, snap };
@@ -911,5 +912,156 @@ describe("a draft does not outlive its stock take or claim", () => {
     expect(screen.getByText("Bar was started again")).toBeTruthy();
     h.noDigits();
     alert.mockRestore();
+  });
+});
+
+describe("a callback reads who owns the card when it runs, before any redraw", () => {
+  const blur = () => void (screenFocus.current = false);
+  const moveRoute = () => void (searchParams.current = { name: "Kitchen" });
+  const replaceStore = async () => void (await makeHarness());
+  const [shiraz, gin] = barSheet.items;
+  const flour = { ingredientId: "i3", ingredientName: "Flour", countUnit: "kg", alsoIn: [] };
+  type Buttons = Array<{ onPress?: () => void }>;
+
+  async function draft() {
+    const { AccessibilityInfo, Alert } = await import("react-native");
+    const announce = vi.spyOn(AccessibilityInfo, "announceForAccessibility").mockImplementation(() => {});
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    const h = await makeHarness();
+    const saveCount = vi.spyOn(h.counts, "saveCount");
+    render(<AreaCount />);
+    return { ...h, saveCount, announce, prompt: () => alert.mock.calls.at(-1)![2] as Buttons };
+  }
+  const nothingMoved = () => expect([routerMock.back, routerMock.push, routerMock.replace].flatMap((f) => f.mock.calls)).toEqual([]);
+  const recovered = () => expect(screen.getByText("Counting has changed")).toBeTruthy();
+
+  it.each([["a committed move to another screen", blur], ["this route's area changing", moveRoute], ["a replaced store", replaceStore]])("Save after %s writes nothing", async (_, change) => {
+    const h = await draft();
+    type("42");
+    await change();
+    await act(async () => void fireEvent.click(saveButton()));
+    const replacement = vi.spyOn(harness.store, "saveCount");
+    expect([h.saveCount.mock.calls.length, h.rows.size, replacement.mock.calls.length]).toEqual([0, 0, 0]);
+    nothingMoved();
+    if (change !== blur) return recovered();
+    screenFocus.current = true; // the control: back in view, the same button saves once
+    await act(async () => void fireEvent.click(saveButton()));
+    expect([h.saveCount.mock.calls.length, h.rows.size]).toEqual([1, 1]);
+  });
+
+  // Expo Router 58 does this: during the redraw for a new area, `getState()` still holds the old one.
+  it("retires the card when the redraw knows the new area before navigator state does", async () => {
+    await makeHarness();
+    const view = render(<AreaCount />);
+    vi.spyOn(navigationMock, "getState").mockReturnValue({ routes: [{ key: "screen", params: { name: "Bar" } }] });
+    moveRoute();
+    view.rerender(<AreaCount />);
+    recovered();
+    vi.restoreAllMocks();
+  });
+
+  it("a new editor on the replacement store saves there, and only there", async () => {
+    const h = await draft();
+    const next = await makeHarness();
+    cleanup();
+    render(<AreaCount />);
+    type("42");
+    await act(async () => void fireEvent.click(saveButton()));
+    expect([h.rows.size, next.rows.size]).toEqual([0, 1]);
+  });
+
+  it.each([["blurred", blur], ["another area", moveRoute], ["replaced store", replaceStore]])("Discard before moving on, %s: does not move", async (_, change) => {
+    const h = await draft();
+    key("Jump to Gin");
+    type("42");
+    key("Previous");
+    await change();
+    // Recovery hides a move, so count reads of the card Discard would move to, before any redraw.
+    let reads = 0;
+    Object.defineProperty(h.counts.getSnapshot().sheets[0].items[0], "ingredientId", { enumerable: true, get: () => (reads++, "i1") });
+    let moved = 0;
+    act(() => {
+      h.prompt()[1].onPress!();
+      moved = reads;
+    });
+    expect(moved).toBe(0);
+    expect(screen.queryByText("Bar · item 1 of 2")).toBeNull();
+    if (change !== blur) return recovered();
+    screenFocus.current = true;
+    act(() => h.prompt()[1].onPress!());
+    expect(screen.getByText("Bar · item 1 of 2")).toBeTruthy();
+  });
+
+  it.each([["blurred", blur], ["another area", moveRoute], ["replaced store", replaceStore]])("Discard of the last removed item, %s: does not go back", async (_, change) => {
+    const h = await draft();
+    type("42");
+    h.api.countSheets.mockResolvedValue([{ ...barSheet, items: [] }]);
+    await act(() => h.counts.refresh());
+    key("Discard 42 kg and go back to areas");
+    await change();
+    act(() => h.prompt()[1].onPress!());
+    nothingMoved();
+    if (change !== blur) return recovered();
+    screenFocus.current = true;
+    act(() => h.prompt()[1].onPress!());
+    expect(routerMock.back).toHaveBeenCalledTimes(1);
+  });
+
+  it("Keep typing after the store is replaced shows recovery", async () => {
+    const h = await draft();
+    type("42");
+    key("Skip");
+    await replaceStore();
+    act(() => h.prompt()[0].onPress!());
+    recovered();
+  });
+
+  it("does not announce a removed item on a screen out of view", async () => {
+    const h = await draft();
+    blur();
+    h.api.countSheets.mockResolvedValue([{ ...barSheet, items: [gin] }]);
+    await act(() => h.counts.refresh());
+    expect(screen.getByText("Shiraz is no longer on this sheet")).toBeTruthy();
+    expect(h.announce).not.toHaveBeenCalled();
+  });
+
+  /** Save Shiraz, leave the screen while the write is held, then settle it. */
+  async function settleOutOfView(error?: Error) {
+    const h = await draft();
+    let settle = () => {};
+    const held = new Promise<void>((resolve, reject) => (settle = () => (error ? reject(error) : resolve())));
+    const real = h.outbox.enqueue;
+    vi.spyOn(h.outbox, "enqueue").mockImplementation(async (...args) => (await held, real(...args)));
+    type("6");
+    fireEvent.click(saveButton());
+    blur();
+    await act(async () => (settle(), new Promise((done) => setTimeout(done))));
+    const back = () => act(() => ((screenFocus.current = true), returnToScreen()));
+    expect(screen.getByText("Bar · item 1 of 2")).toBeTruthy();
+    expect(h.announce).not.toHaveBeenCalled();
+    return { ...h, back };
+  }
+
+  it("holds a success, then opens the row that now follows, once and without speech", async () => {
+    const h = await settleOutOfView();
+    h.api.countSheets.mockResolvedValue([{ ...barSheet, items: [shiraz, flour, gin] }]);
+    await act(() => h.counts.refresh());
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+    await h.back();
+    expect(screen.getByLabelText("Flour, kg, nothing typed")).toBeTruthy();
+    type("2");
+    await h.back();
+    expect(screen.getByLabelText("Flour, kg, 2")).toBeTruthy();
+    expect([h.saveCount.mock.calls.length, h.rows.size, h.announce.mock.calls.length]).toEqual([1, 1, 0]);
+  });
+
+  it("after a failure out of view, asks for a check and offers no second Save", async () => {
+    const h = await settleOutOfView(new Error("disk full"));
+    await h.back();
+    expect(screen.getByText("Check the current count for Shiraz before you count it again.")).toBeTruthy();
+    expect(screen.queryByText("That count wasn't saved. Try again.")).toBeNull();
+    expect(screen.getByLabelText("Shiraz, kg, nothing typed")).toBeTruthy();
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+    expect([h.saveCount.mock.calls.length, h.announce.mock.calls.length]).toEqual([1, 0]);
   });
 });
