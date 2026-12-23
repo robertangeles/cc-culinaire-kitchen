@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act, cleanup as cleanupRender } from "@testing-library/react";
 import { Alert, Linking } from "react-native";
 import { returnToScreen, routerMock, searchParams, sessionState } from "../testing/mocks";
+import { holdRow, rgb, css } from "../testing/held";
+import { palettes } from "../src/theme";
 import { SuggestionBlockSchema, SupplierSchema } from "@culinaire/shared/schemas/purchasing";
 import { ApiError, createApiClient, type Tokens } from "../src/api/client";
 import { COLUMN_WIDTH } from "../src/ui/Screen";
@@ -1053,5 +1055,16 @@ describe("reorder suggestions", () => {
     render(<Suggestions />, ordersFor(person(["inventory:count", "purchasing:draft"])));
     expect(await screen.findByText("You don't have permission to see reorder suggestions.")).toBeTruthy();
     expect(api.suggestions).not.toHaveBeenCalled();
+  });
+});
+
+describe("held rows (#5321)", () => {
+  it("a held link and a held overdue order draw the outline without repainting", async () => {
+    api.list.mockResolvedValue([order({ status: "SENT", expectedDeliveryDate: "2026-01-05" })]);
+    render(<Orders />, ordersFor(admin));
+    const row = await find(/^Fresh Farms, order PO-100/);
+    expect(css(screen.getByText("Overdue")).color).toBe(rgb(palettes.light.danger));
+    await holdRow(row);
+    await holdRow(button(/^Suppliers/));
   });
 });

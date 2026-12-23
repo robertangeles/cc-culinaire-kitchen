@@ -10,11 +10,11 @@ import { CATALOG_REQUEST_TYPES } from "../../src/stock/catalogRequestCommands";
 import { Screen } from "../../src/ui/Screen";
 import { Text } from "../../src/ui/Text";
 import { Button } from "../../src/ui/Button";
-import { Surface, rowDivider } from "../../src/ui/Surface";
+import { PressRow, Surface, rowDivider } from "../../src/ui/Surface";
 import { Avatar } from "../../src/ui/Avatar";
 import { LegalLinks } from "../../src/ui/LegalLinks";
 import { useRouter, type Href } from "expo-router";
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 import { fontFamily, size, space } from "../../src/theme";
 import { useColors } from "../../src/ui/theme";
 
@@ -46,16 +46,16 @@ export default function Account() {
       </View>
       <Surface>
         {ROWS.map((row, index) => (
-          <Pressable
+          <PressRow
             key={row.label}
             accessibilityRole="button"
             accessibilityLabel={row.label}
             onPress={() => router.push(row.href)}
-            style={({ pressed }) => [{ minHeight: size.tap, flexDirection: "row", alignItems: "center", paddingHorizontal: space.lg, backgroundColor: pressed ? c.surface : undefined }, rowDivider(index, c.border)]}
+            style={[{ minHeight: size.tap, flexDirection: "row", alignItems: "center", paddingHorizontal: space.lg, paddingVertical: space.xs }, rowDivider(index, c.border)]}
           >
             <Text style={{ flex: 1, fontFamily: fontFamily.uiStrong }}>{row.label}</Text>
             <Text style={{ color: c.accentText, fontSize: 22 }}>›</Text>
-          </Pressable>
+          </PressRow>
         ))}
       </Surface>
       {/* What is waiting on this phone and what the server refused. Each module's command types are listed here (counts have their own screen). */}
