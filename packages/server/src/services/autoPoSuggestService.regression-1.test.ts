@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { config } from "dotenv";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,8 +7,9 @@ config({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../../.en
 const { applyEnvPrefix } = await import("../utils/envShim.js");
 applyEnvPrefix();
 
-const { sql } = await import("drizzle-orm");
+const { sql, inArray } = await import("drizzle-orm");
 const { db } = await import("../db/index.js");
+const { ingredient, organisation, supplier } = await import("../db/schema.js");
 const { getAutoPoSuggestions } = await import("./autoPoSuggestService.js");
 
 /**
@@ -28,9 +29,40 @@ const { getAutoPoSuggestions } = await import("./autoPoSuggestService.js");
  * assertion to mean anything.
  */
 
-const ORG_ID = 2; // Almost French Pâtisserie
-const OTHER_ORG_ID = 1; // Comfort Spoon Co.
-const LOCATION_ID = "60b2ae1c-4a83-4108-a37f-e702b916751c"; // Almost French Patisserie
+// No stock or location rows are seeded for it, so on-hand counts as zero.
+const LOCATION_ID = "60b2ae1c-4a83-4108-a37f-e702b916751c";
+
+// Two synthetic tenants, each with one below-par ingredient and its own supplier.
+// A db:push + db:seed database has none, and serial org ids cannot be assumed.
+const TAG = `apo_${Date.now().toString(36)}`;
+let ORG_ID: number;
+let OTHER_ORG_ID: number;
+let supplierId: string;
+let ingredientId: string;
+let otherIngredientId: string;
+
+async function seedTenant(label: string) {
+  const [org] = await db
+    .insert(organisation)
+    .values({ organisationName: `${TAG}-${label}`, joinKey: `${TAG}-${label}`, createdBy: 0 })
+    .returning({ id: organisation.organisationId });
+  const [sup] = await db
+    .insert(supplier)
+    .values({ organisationId: org.id, supplierName: `${TAG}-supplier` })
+    .returning({ id: supplier.supplierId });
+  const [ing] = await db
+    .insert(ingredient)
+    .values({
+      organisationId: org.id,
+      ingredientName: `${TAG}-${label}-flour`,
+      ingredientCategory: "dry_goods",
+      baseUnit: "kg",
+      parLevel: "5",
+      preferredSupplierId: sup.id,
+    })
+    .returning({ id: ingredient.ingredientId });
+  return { orgId: org.id, supplierId: sup.id, ingredientId: ing.id };
+}
 
 const dbAvailable = await (async () => {
   try {
@@ -42,10 +74,24 @@ const dbAvailable = await (async () => {
 })();
 
 describe.runIf(dbAvailable)("getAutoPoSuggestions — tenant isolation (real DB)", () => {
+  beforeAll(async () => {
+    ({ orgId: ORG_ID, supplierId, ingredientId } = await seedTenant("mine"));
+    ({ orgId: OTHER_ORG_ID, ingredientId: otherIngredientId } = await seedTenant("theirs"));
+  });
+
+  afterAll(async () => {
+    const orgIds = [ORG_ID, OTHER_ORG_ID].filter(Boolean);
+    if (orgIds.length === 0) return;
+    await db.delete(ingredient).where(inArray(ingredient.organisationId, orgIds));
+    await db.delete(supplier).where(inArray(supplier.organisationId, orgIds));
+    await db.delete(organisation).where(inArray(organisation.organisationId, orgIds));
+  });
+
   it("returns ONLY ingredients belonging to the requested organisation", async () => {
     const result = await getAutoPoSuggestions(LOCATION_ID, ORG_ID);
     const names = result.suppliers.flatMap((s) => s.lines.map((l) => l.ingredientName));
     expect(names.length).toBeGreaterThan(0); // guard: a vacuous pass proves nothing
+    expect(names).toEqual([`${TAG}-mine-flour`]);
 
     // Every name returned must exist in THIS org. A name that exists only in
     // another org is the leak.
@@ -78,7 +124,7 @@ describe.runIf(dbAvailable)("getAutoPoSuggestions — tenant isolation (real DB)
       .map((s) => s.supplierId)
       .filter((id): id is string => !!id);
 
-    if (supplierIds.length === 0) return; // nothing to assert against
+    expect(supplierIds).toEqual([supplierId]); // an empty list would prove nothing
 
     const idList = sql.join(supplierIds.map((id) => sql`${id}::uuid`), sql`, `);
     const foreign = (await db.execute<{ supplier_name: string; organisation_id: number }>(sql`
@@ -106,6 +152,10 @@ describe.runIf(dbAvailable)("getAutoPoSuggestions — tenant isolation (real DB)
     const mineIds = new Set(
       mine.suppliers.flatMap((s) => s.lines.map((l) => l.ingredientId)),
     );
+    expect([...mineIds]).toEqual([ingredientId]);
+    expect(theirs.suppliers.flatMap((s) => s.lines.map((l) => l.ingredientId))).toEqual([
+      otherIngredientId,
+    ]);
     const overlap = theirs.suppliers
       .flatMap((s) => s.lines.map((l) => l.ingredientId))
       .filter((id) => mineIds.has(id));
