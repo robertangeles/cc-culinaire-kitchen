@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AccessibilityInfo, Alert, Pressable, ScrollView, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useCount } from "../../../../src/count/CountProvider";
-import { firstUncounted, reviewRows, submitCheck, type Answer, type SaveState } from "../../../../src/count/countFlow";
+import { firstUncounted, reviewRows, submitCheck, type Answer, type SaveState, type SheetItem } from "../../../../src/count/countFlow";
 import { limitMessage, parseEntry, press, type Key } from "../../../../src/count/keypad";
 import { CardTransition } from "../../../../src/ui/CardTransition";
 import { Keypad } from "../../../../src/ui/Keypad";
@@ -22,6 +22,9 @@ const SAVE_LABEL: Record<SaveState, string> = {
   needs_attention: "Needs attention",
 };
 
+/** A count draft belongs to its ingredient, never to a list position: a refresh can move or remove rows. */
+type Editor = { mode: "review" } | { mode: "count"; item: SheetItem; initial: string; removed?: boolean };
+
 /** Count one area item by item in shelf order, then review the whole area and submit it. */
 export default function AreaCount() {
   const { name } = useLocalSearchParams<{ name: string }>();
@@ -31,23 +34,30 @@ export default function AreaCount() {
 
   const items = snap.sheets.find((s) => s.categoryName === name)?.items ?? [];
   const answers = store.answers(name);
-  const prefill = (i: number) => (answers.get(items[i]?.ingredientId) ? String(answers.get(items[i].ingredientId)!.rawQty) : "");
+  const prefill = (id: string) => (answers.get(id) ? String(answers.get(id)!.rawQty) : "");
 
-  const [view, setView] = useState<{ mode: "count" | "review"; index: number }>(() => {
-    const first = firstUncounted(items, answers);
-    return first === -1 ? { mode: "review", index: 0 } : { mode: "count", index: first };
+  const [view, setView] = useState<Editor>(() => {
+    const first = items[firstUncounted(items, answers)];
+    return first ? { mode: "count", item: first, initial: prefill(first.ingredientId) } : { mode: "review" };
   });
-  const [entry, setEntry] = useState(() => (view.mode === "count" ? prefill(view.index) : ""));
+  const [entry, setEntry] = useState(() => (view.mode === "count" ? view.initial : ""));
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const goTo = (i: number) => {
-    setView({ mode: "count", index: i });
-    setEntry(prefill(i));
+  /** Opens that item, or the review list when there is none. */
+  const goTo = (next: SheetItem | undefined) => {
+    const initial = next ? prefill(next.ingredientId) : "";
+    setView(next ? { mode: "count", item: next, initial } : { mode: "review" });
+    setEntry(initial);
     setMessage(null);
   };
+  const index = view.mode === "count" ? items.findIndex((i) => i.ingredientId === view.item.ingredientId) : -1;
+  const item = items[index];
+  // Latched: a later refresh that brings the item back must not put Save back under the chef's thumb.
+  if (view.mode === "count" && !item && !view.removed && !busy) setView({ ...view, removed: true });
+  const removed = view.mode === "count" && view.removed ? view.item : null;
   // A typed number that was not saved is never dropped silently: ask first.
-  const unsaved = view.mode === "count" && entry !== prefill(view.index) && parseEntry(entry) !== null;
+  const unsaved = view.mode === "count" && entry !== view.initial && parseEntry(entry) !== null;
   const leave = (action: () => void) => {
     if (!unsaved) return action();
     Alert.alert("Discard the number you typed?", "It has not been saved.", [
@@ -55,7 +65,33 @@ export default function AreaCount() {
       { text: "Discard", style: "destructive", onPress: action },
     ]);
   };
-  const advance = (from: number) => (from + 1 < items.length ? goTo(from + 1) : (setView({ mode: "review", index: 0 }), setMessage(null)));
+  const gone = removed ? `${removed.ingredientName} is no longer on this sheet` : null;
+  const lost = removed && unsaved ? `${entry} ${removed.countUnit}` : null;
+  useEffect(() => {
+    if (gone) AccessibilityInfo.announceForAccessibility(lost ? `${gone}. ${lost} was not saved.` : gone);
+  }, [gone]);
+
+  if (removed) {
+    const exit = items.length ? () => goTo(undefined) : () => router.back();
+    const way = items.length ? `review ${name}` : "go back to areas";
+    const confirm = () =>
+      Alert.alert(`Discard ${lost} for ${removed.ingredientName}?`, "It has not been saved.", [
+        { text: "Keep", style: "cancel" },
+        { text: "Discard", style: "destructive", onPress: exit },
+      ]);
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+        <ScrollView contentContainerStyle={{ padding: space.xl }}>
+          <Column style={{ gap: space.lg }}>
+            <Text variant="title">{gone}</Text>
+            {lost ? <Text variant="error">{lost} was not saved.</Text> : null}
+            {lost ? <Text>Write it down if you still need it.</Text> : null}
+            <Button label={lost ? `Discard ${lost} and ${way}` : items.length ? `Review ${name}` : "Back to areas"} onPress={lost ? confirm : exit} />
+          </Column>
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
 
   if (items.length === 0) {
     return (
@@ -101,7 +137,7 @@ export default function AreaCount() {
                 key={r.ingredientId}
                 accessibilityRole="button"
                 accessibilityLabel={`${r.name}: ${rowText(r.kind, r.answer, r.alsoIn)}`}
-                onPress={() => goTo(i)}
+                onPress={() => goTo(items[i])}
                 style={[{ minHeight: size.tap + 8, justifyContent: "center", paddingVertical: space.sm, paddingHorizontal: space.lg }, rowDivider(i, c.border)]}
               >
                 <Text variant="heading">{r.name}</Text>
@@ -119,7 +155,9 @@ export default function AreaCount() {
     );
   }
 
-  const item = items[view.index];
+  // Only a Save still in flight gets here without its item.
+  if (!item) return <SafeAreaView style={{ flex: 1, backgroundColor: c.bg, padding: space.xl }}><Text>Saving…</Text></SafeAreaView>;
+
   const current = answers.get(item.ingredientId);
   const value = parseEntry(entry);
 
@@ -129,11 +167,12 @@ export default function AreaCount() {
   };
   const save = async () => {
     if (value === null) return;
+    const next = items[index + 1];
     setBusy(true);
     try {
       await store.saveCount(name, { ingredientId: item.ingredientId, ingredientName: item.ingredientName, rawQty: value, countedUnit: item.countUnit });
       AccessibilityInfo.announceForAccessibility("Saved on this phone");
-      advance(view.index);
+      goTo(next);
     } catch {
       setMessage("That count wasn't saved. Try again.");
     } finally {
@@ -145,7 +184,7 @@ export default function AreaCount() {
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
       <ScrollView contentContainerStyle={{ padding: space.xl }} keyboardShouldPersistTaps="handled">
         <Column style={{ gap: space.lg }}>
-          <Text variant="meta">{name} · item {view.index + 1} of {items.length}</Text>
+          <Text variant="meta">{name} · item {index + 1} of {items.length}</Text>
           {snap.offline ? <OfflineBanner text="You're offline. Counts are saved on this phone." /> : null}
           <CardTransition itemKey={item.ingredientId}>
             <Text variant="title" style={{ fontSize: fontSize.item }}>{item.ingredientName}</Text>
@@ -165,13 +204,13 @@ export default function AreaCount() {
           <Keypad entry={entry} onKey={onKey} />
           <Button label={busy ? "Saving…" : "Save and next"} disabled={value === null || busy} onPress={() => void save()} />
           <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-            <Button kind="quiet" label="Previous" disabled={view.index === 0} onPress={() => leave(() => goTo(view.index - 1))} />
-            <Button kind="quiet" label="Skip" onPress={() => leave(() => advance(view.index))} />
-            <Button kind="quiet" label="Review" onPress={() => leave(() => setView({ mode: "review", index: 0 }))} />
+            <Button kind="quiet" label="Previous" disabled={index === 0} onPress={() => leave(() => goTo(items[index - 1]))} />
+            <Button kind="quiet" label="Skip" onPress={() => leave(() => goTo(items[index + 1]))} />
+            <Button kind="quiet" label="Review" onPress={() => leave(() => goTo(undefined))} />
           </View>
 
-          {items.slice(view.index + 1, view.index + 3).map((next, i) => (
-            <Pressable key={next.ingredientId} accessibilityRole="button" accessibilityLabel={`Jump to ${next.ingredientName}`} onPress={() => leave(() => goTo(view.index + 1 + i))} style={{ minHeight: size.tap, justifyContent: "center" }}>
+          {items.slice(index + 1, index + 3).map((next) => (
+            <Pressable key={next.ingredientId} accessibilityRole="button" accessibilityLabel={`Jump to ${next.ingredientName}`} onPress={() => leave(() => goTo(next))} style={{ minHeight: size.tap, justifyContent: "center" }}>
               <Text variant="muted">{next.ingredientName}</Text>
             </Pressable>
           ))}
