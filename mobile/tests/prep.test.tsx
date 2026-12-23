@@ -301,7 +301,7 @@ describe("done and skipped rows stay readable (no row dimming)", () => {
   }
 
   const names = ["Pending", "Done", "Skipped one", "Done waiting", "Skip waiting", "Done refused", "Skip refused"];
-  const seven = names.map((ingredientName, i) => taskRow({ prepTaskId: `r${i}`, ingredientName, ...(i === 1 ? { status: "completed", completedBy: 7 } : i === 2 ? { status: "skipped" } : {}) }));
+  const seven = names.map((ingredientName, i) => taskRow({ prepTaskId: `r${i}`, ingredientName, taskDescription: `Prep ${ingredientName} for Soup`, ...(i === 1 ? { status: "completed", completedBy: 7 } : i === 2 ? { status: "skipped" } : {}) }));
   const box = (name: string) => screen.getByRole("checkbox", { name: new RegExp(`^${name},`) });
   const row = (name: string) => box(name).parentElement as HTMLElement;
 
@@ -321,6 +321,7 @@ describe("done and skipped rows stay readable (no row dimming)", () => {
     await waitFor(() => expect(screen.getAllByText("Waiting to send")).toHaveLength(2));
 
     for (const name of names) {
+      expect(within(row(name)).getByText("For Soup")).toBeTruthy(); // The dish label must be on screen to be measured.
       const texts = [...row(name).querySelectorAll<HTMLElement>("*")].filter((el) => el.childElementCount === 0 && el.textContent && el.textContent !== "✓"); // The tick is a state mark: 3:1, below.
       for (const el of texts) {
         // The gradient is faked as a plain view, so a button label is measured against both ends.
