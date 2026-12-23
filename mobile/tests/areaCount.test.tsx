@@ -363,4 +363,40 @@ describe("a count never changes unit", () => {
     expect(screen.getByLabelText("Gin, L, nothing typed")).toBeTruthy();
     expect(screen.getByText("Saved earlier in an unknown unit · Accepted")).toBeTruthy();
   });
+
+  it("does not refill a count saved under an earlier claim when Review reopens it", async () => {
+    const { counts, api, outbox } = await makeHarness();
+    const enqueue = vi.spyOn(outbox, "enqueue");
+    render(<AreaCount />);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Gin" }));
+    type("7");
+    await act(async () => void fireEvent.click(saveButton()));
+    enqueue.mockClear();
+    const session = counts.getSnapshot().session!;
+    api.activeSession.mockResolvedValue({ ...session, categories: session.categories.map((c) => ({ ...c, claimRevision: 3 })) });
+    await act(() => counts.refresh());
+    fireEvent.click(screen.getByRole("button", { name: /^Gin:/ }));
+    expect(screen.getByLabelText("Gin, L, nothing typed")).toBeTruthy();
+    expect(screen.getByText("Saved earlier: 7 L · Saved on this phone")).toBeTruthy();
+    await act(async () => void fireEvent.click(saveButton()));
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("does not fill the next item from the old stock take when it changes during a Save", async () => {
+    const areaLines = vi.fn().mockResolvedValueOnce([{ ingredientId: "i2", rawQty: 7, countedUnit: "L" }]).mockResolvedValue([]);
+    const { counts, api, outbox } = await makeHarness({ api: { areaLines } });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const real = outbox.enqueue;
+    vi.spyOn(outbox, "enqueue").mockImplementation(async (command) => (await held, real(command)));
+    render(<AreaCount />);
+    type("1");
+    fireEvent.click(saveButton());
+    api.activeSession.mockResolvedValue({ ...counts.getSnapshot().session!, sessionId: "S2" });
+    await act(() => counts.refresh());
+    await act(async () => release());
+    await atItem(2);
+    expect(screen.getByLabelText("Gin, L, nothing typed")).toBeTruthy();
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+  });
 });

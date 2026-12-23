@@ -3,7 +3,7 @@ import { AccessibilityInfo, Alert, Pressable, ScrollView, View } from "react-nat
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useCount } from "../../../../src/count/CountProvider";
-import { firstUncounted, reviewRows, submitCheck, type Answer, type SaveState, type SheetItem } from "../../../../src/count/countFlow";
+import { buildAnswers, firstUncounted, reviewRows, submitCheck, type Answer, type SaveState, type SheetItem } from "../../../../src/count/countFlow";
 import { limitMessage, parseEntry, press, type Key } from "../../../../src/count/keypad";
 import { CardTransition } from "../../../../src/ui/CardTransition";
 import { Keypad } from "../../../../src/ui/Keypad";
@@ -37,8 +37,17 @@ export default function AreaCount() {
 
   const items = snap.sheets.find((s) => s.categoryName === name)?.items ?? [];
   const answers = store.answers(name);
+  /**
+   * The answer from this stock take and this claim, the only kind that may fill the entry. Read when called:
+   * a Save that outlives a refresh must not fill in numbers from before it.
+   */
+  const inScope = (id: string) => {
+    const { session, claims, serverLines, entries } = store.getSnapshot();
+    const mine = (entries[name] ?? []).filter((e) => e.command.sessionId === session?.sessionId && e.command.claimRevision === claims[name]?.claimRevision);
+    return buildAnswers(serverLines[name] ?? [], mine).get(id);
+  };
   const prefill = (of: SheetItem) => {
-    const saved = answers.get(of.ingredientId);
+    const saved = inScope(of.ingredientId);
     return saved && sameUnit(saved, of) ? String(saved.rawQty) : "";
   };
 
@@ -172,10 +181,12 @@ export default function AreaCount() {
   // Only a Save still in flight gets here without its item.
   if (!item) return <SafeAreaView style={{ flex: 1, backgroundColor: c.bg, padding: space.xl }}><Text>Saving…</Text></SafeAreaView>;
 
-  const current = answers.get(item.ingredientId);
+  const scoped = inScope(item.ingredientId);
+  const current = scoped ?? answers.get(item.ingredientId);
   const value = parseEntry(entry);
   const unit = view.item.countUnit;
-  const earlier = current && !sameUnit(current, view.item) ? current : undefined;
+  // Shown as words only: a count from an earlier claim, or in another unit.
+  const earlier = current && (!scoped || !sameUnit(current, view.item)) ? current : undefined;
 
   const onKey = (key: Key) => {
     setMessage(limitMessage(entry, key));
