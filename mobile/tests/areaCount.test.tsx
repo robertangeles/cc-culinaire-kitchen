@@ -278,3 +278,89 @@ describe("a sheet refresh while a count is typed", () => {
     alert.mockRestore();
   });
 });
+
+describe("a count never changes unit", () => {
+  const [shiraz, gin] = barSheet.items;
+  const sheet = (unit: string) => [{ ...barSheet, items: [shiraz, { ...gin, countUnit: unit }] }];
+
+  /** Open Gin on an L sheet, ready for `refresh()` to move it to ml. */
+  async function openGin() {
+    const h = await makeHarness({ api: { countSheets: vi.fn().mockResolvedValueOnce(sheet("L")).mockResolvedValue(sheet("ml")) } });
+    const enqueue = vi.spyOn(h.outbox, "enqueue");
+    render(<AreaCount />);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Gin" }));
+    return { ...h, enqueue, refresh: () => act(() => h.counts.refresh()) };
+  }
+  const blankMl = () => {
+    expect(screen.getByLabelText("Gin, ml, nothing typed")).toBeTruthy();
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+  };
+
+  it("keeps a typed 42 L as words, leaves ml blank, writes nothing and asks before leaving", async () => {
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    const { counts, enqueue } = await openGin();
+    type("42");
+    await act(() => counts.refresh());
+    fireEvent.click(saveButton());
+    blankMl();
+    expect(screen.getByText("Unit changed from L to ml.")).toBeTruthy();
+    expect(screen.getByText("Not saved: 42 L")).toBeTruthy();
+    expect(screen.getByText("42 L was not saved. Enter a count in ml. Press 0 if none.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    expect(alert).toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+    alert.mockRestore();
+  });
+
+  it("writes nothing on a tap when the sheet has moved on and the screen has not redrawn", async () => {
+    const { counts, enqueue } = await openGin();
+    type("42");
+    counts.getSnapshot().sheets[0].items = sheet("ml")[0].items; // no listener is told
+    await act(async () => void fireEvent.click(saveButton()));
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [["4", "2"], 42],
+    [["Zero, none here"], 0],
+  ])("queues one ml command after %j is entered", async (keys, rawQty) => {
+    const { enqueue, refresh } = await openGin();
+    type("42");
+    await refresh();
+    keys.forEach(key);
+    expect(enqueue).not.toHaveBeenCalled();
+    await act(async () => void fireEvent.click(saveButton()));
+    expect(enqueue.mock.calls).toEqual([[expect.objectContaining({ ingredientId: "i2", rawQty, countedUnit: "ml" })]]);
+  });
+
+  it("reopens a saved 7 L filled on L, and read-only with a blank entry on ml", async () => {
+    const { enqueue, refresh } = await openGin();
+    type("7");
+    await act(async () => void fireEvent.click(saveButton()));
+    enqueue.mockClear();
+    const reopen = () => fireEvent.click(screen.getByRole("button", { name: /^Gin:/ }));
+    reopen();
+    expect(screen.getByLabelText("Gin, L, 7")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    await refresh();
+    reopen();
+    blankMl();
+    expect(screen.getByText("Saved earlier: 7 L · Saved on this phone")).toBeTruthy();
+    expect(screen.getByText("Enter a count in ml to save. Press 0 if none.")).toBeTruthy();
+    // The next item after a Save follows the same rule.
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    type("1");
+    await act(async () => void fireEvent.click(saveButton()));
+    blankMl();
+    expect(enqueue.mock.calls).toEqual([[expect.objectContaining({ ingredientId: "i1" })]]);
+  });
+
+  it("never fills the entry from a count with an unknown unit", async () => {
+    await makeHarness({ api: { areaLines: vi.fn(async () => [{ ingredientId: "i2", rawQty: 7, countedUnit: "" }]) } });
+    render(<AreaCount />);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Gin" }));
+    expect(screen.getByLabelText("Gin, L, nothing typed")).toBeTruthy();
+    expect(screen.getByText("Saved earlier in an unknown unit · Accepted")).toBeTruthy();
+  });
+});

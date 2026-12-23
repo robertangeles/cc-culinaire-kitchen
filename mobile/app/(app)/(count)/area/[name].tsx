@@ -23,7 +23,10 @@ const SAVE_LABEL: Record<SaveState, string> = {
 };
 
 /** A count draft belongs to its ingredient, never to a list position: a refresh can move or remove rows. */
-type Editor = { mode: "review" } | { mode: "count"; item: SheetItem; initial: string; removed?: boolean };
+type Editor = { mode: "review" } | { mode: "count"; item: SheetItem; initial: string; removed?: boolean; changedFrom?: string; lost?: string };
+
+/** Digits only belong to the unit they were counted in. A count with no unit matches nothing. */
+const sameUnit = (answer: Answer, item: SheetItem) => answer.countedUnit !== "" && answer.countedUnit === item.countUnit;
 
 /** Count one area item by item in shelf order, then review the whole area and submit it. */
 export default function AreaCount() {
@@ -34,11 +37,14 @@ export default function AreaCount() {
 
   const items = snap.sheets.find((s) => s.categoryName === name)?.items ?? [];
   const answers = store.answers(name);
-  const prefill = (id: string) => (answers.get(id) ? String(answers.get(id)!.rawQty) : "");
+  const prefill = (of: SheetItem) => {
+    const saved = answers.get(of.ingredientId);
+    return saved && sameUnit(saved, of) ? String(saved.rawQty) : "";
+  };
 
   const [view, setView] = useState<Editor>(() => {
     const first = items[firstUncounted(items, answers)];
-    return first ? { mode: "count", item: first, initial: prefill(first.ingredientId) } : { mode: "review" };
+    return first ? { mode: "count", item: first, initial: prefill(first) } : { mode: "review" };
   });
   const [entry, setEntry] = useState(() => (view.mode === "count" ? view.initial : ""));
   const [message, setMessage] = useState<string | null>(null);
@@ -46,7 +52,7 @@ export default function AreaCount() {
 
   /** Opens that item, or the review list when there is none. */
   const goTo = (next: SheetItem | undefined) => {
-    const initial = next ? prefill(next.ingredientId) : "";
+    const initial = next ? prefill(next) : "";
     setView(next ? { mode: "count", item: next, initial } : { mode: "review" });
     setEntry(initial);
     setMessage(null);
@@ -57,7 +63,15 @@ export default function AreaCount() {
   if (view.mode === "count" && !item && !view.removed && !busy) setView({ ...view, removed: true });
   const removed = view.mode === "count" && view.removed ? view.item : null;
   // A typed number that was not saved is never dropped silently: ask first.
-  const unsaved = view.mode === "count" && entry !== view.initial && parseEntry(entry) !== null;
+  const typed = view.mode === "count" && entry !== view.initial && parseEntry(entry) !== null;
+  const draft = view.mode !== "count" ? undefined : typed ? `${entry} ${view.item.countUnit}` : view.lost;
+  const unsaved = draft !== undefined;
+  // A new unit starts a blank entry. What was typed stays only as words, in its old unit.
+  if (view.mode === "count" && item && !view.removed && !busy && item.countUnit !== view.item.countUnit) {
+    setView({ mode: "count", item, initial: "", changedFrom: view.item.countUnit, lost: draft });
+    setEntry("");
+    setMessage(null);
+  }
   const leave = (action: () => void) => {
     if (!unsaved) return action();
     Alert.alert("Discard the number you typed?", "It has not been saved.", [
@@ -66,7 +80,7 @@ export default function AreaCount() {
     ]);
   };
   const gone = removed ? `${removed.ingredientName} is no longer on this sheet` : null;
-  const lost = removed && unsaved ? `${entry} ${removed.countUnit}` : null;
+  const lost = removed ? draft : undefined;
   useEffect(() => {
     if (gone) AccessibilityInfo.announceForAccessibility(lost ? `${gone}. ${lost} was not saved.` : gone);
   }, [gone]);
@@ -160,17 +174,21 @@ export default function AreaCount() {
 
   const current = answers.get(item.ingredientId);
   const value = parseEntry(entry);
+  const unit = view.item.countUnit;
+  const earlier = current && !sameUnit(current, view.item) ? current : undefined;
 
   const onKey = (key: Key) => {
     setMessage(limitMessage(entry, key));
     setEntry(press(entry, key));
   };
   const save = async () => {
-    if (value === null) return;
+    // The sheet may have changed since this button was drawn.
+    const now = store.getSnapshot().sheets.find((s) => s.categoryName === name)?.items.find((i) => i.ingredientId === item.ingredientId);
+    if (value === null || now?.countUnit !== unit) return;
     const next = items[index + 1];
     setBusy(true);
     try {
-      await store.saveCount(name, { ingredientId: item.ingredientId, ingredientName: item.ingredientName, rawQty: value, countedUnit: item.countUnit });
+      await store.saveCount(name, { ingredientId: item.ingredientId, ingredientName: item.ingredientName, rawQty: value, countedUnit: unit });
       AccessibilityInfo.announceForAccessibility("Saved on this phone");
       goTo(next);
     } catch {
@@ -189,19 +207,36 @@ export default function AreaCount() {
           <CardTransition itemKey={item.ingredientId}>
             <Text variant="title" style={{ fontSize: fontSize.item }}>{item.ingredientName}</Text>
             {item.alsoIn.length > 0 ? <Text variant="meta">Also in {item.alsoIn.join(", ")}</Text> : null}
-            <Text variant="meta">Count in {item.countUnit}</Text>
+            <Text variant="meta">Count in {unit}</Text>
+            {view.changedFrom !== undefined ? <Text variant="meta">Unit changed from {view.changedFrom || "an unknown unit"} to {unit}.</Text> : null}
+            {view.lost ? <Text variant="error">Not saved: {view.lost}</Text> : null}
+            {earlier ? (
+              <Text variant={earlier.saveState === "needs_attention" ? "error" : "muted"}>
+                {earlier.saveState === "needs_attention" ? "Earlier count" : "Saved earlier"}
+                {earlier.countedUnit ? `: ${earlier.rawQty} ${earlier.countedUnit}` : " in an unknown unit"} · {SAVE_LABEL[earlier.saveState]}
+              </Text>
+            ) : null}
             <Text
               accessibilityLiveRegion="polite"
-              accessibilityLabel={`${item.ingredientName}, ${item.countUnit}, ${entry === "" ? "nothing typed" : entry}`}
+              accessibilityLabel={`${item.ingredientName}, ${unit}, ${entry === "" ? "nothing typed" : entry}`}
               style={{ fontFamily: fontFamily.uiStrong, fontSize: fontSize.number, fontVariant: ["tabular-nums"] }}
             >
               {entry === "" ? "–" : entry}
             </Text>
-            {current ? <Text variant={current.saveState === "needs_attention" ? "error" : "muted"}>{SAVE_LABEL[current.saveState]}</Text> : null}
+            {current && !earlier ? <Text variant={current.saveState === "needs_attention" ? "error" : "muted"}>{SAVE_LABEL[current.saveState]}</Text> : null}
           </CardTransition>
           {message ? <Text variant="error" accessibilityLiveRegion="polite">{message}</Text> : null}
 
           <Keypad entry={entry} onKey={onKey} />
+          {view.changedFrom !== undefined || earlier ? (
+            <Text>
+              {value !== null
+                ? `This saves ${entry} ${unit} to ${item.ingredientName}${value === 0 ? ": none here" : ""}.`
+                : view.lost
+                  ? `${view.lost} was not saved. Enter a count in ${unit}. Press 0 if none.`
+                  : `Enter a count in ${unit} to save. Press 0 if none.`}
+            </Text>
+          ) : null}
           <Button label={busy ? "Saving…" : "Save and next"} disabled={value === null || busy} onPress={() => void save()} />
           <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
             <Button kind="quiet" label="Previous" disabled={index === 0} onPress={() => leave(() => goTo(items[index - 1]))} />
