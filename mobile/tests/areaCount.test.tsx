@@ -447,10 +447,10 @@ describe("one Save per card", () => {
     key("Decimal point");
     type(fraction);
   };
-  async function holdWrites() {
+  async function holdWrites(over?: Parameters<typeof makeHarness>[0], onCommit = () => {}) {
     const { AccessibilityInfo } = await import("react-native");
     const announce = vi.spyOn(AccessibilityInfo, "announceForAccessibility").mockImplementation(() => {});
-    const h = await makeHarness();
+    const h = await makeHarness(over);
     const writes: Array<(error?: Error) => Promise<void>> = [];
     const real = h.outbox.enqueue;
     const enqueue = vi.spyOn(h.outbox, "enqueue").mockImplementation(async (...args) => {
@@ -458,13 +458,13 @@ describe("one Save per card", () => {
       return real(...args);
     });
     const saveCount = vi.spyOn(h.counts, "saveCount");
-    render(<AreaCount />);
+    render(<Profiler id="count" onRender={onCommit}><AreaCount /></Profiler>);
     const tap = (times: number) =>
       act(() => {
         const button = saveButton(); // the one drawn before any tap, as a double tap would hit it
         for (let i = 0; i < times; i++) fireEvent.click(button);
       });
-    return { ...h, writes, enqueue, saveCount, tap, advances: () => announce.mock.calls.length };
+    return { ...h, real, writes, enqueue, saveCount, tap, advances: () => announce.mock.calls.length };
   }
 
   it.each([1, 2])("%i tap(s): one save, one enqueue, one advance, and Gin keeps 2.5 L", async (taps) => {
@@ -479,6 +479,49 @@ describe("one Save per card", () => {
     expect([h.saveCount.mock.calls.length, h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 1, 1]);
     expect(screen.getByLabelText("Gin, L, 2.5")).toBeTruthy();
     expect((await h.outbox.entriesFor("S1", "Bar")).map((e) => [e.command.ingredientId, e.command.rawQty])).toEqual([["i1", 6.125]]);
+  });
+
+  const [red, gin] = barSheet.items;
+  const tonic = { ...gin, ingredientId: "i3", ingredientName: "Tonic" };
+  const soda = { ...gin, ingredientId: "i4", ingredientName: "Soda" };
+  const four = [red, gin, tonic, soda];
+  const ginSaved = "Gin: 42 L · Saved on this phone";
+  const gap = "Shiraz: Not counted here. Also in Stock Room: enter 0 if none.";
+
+  // Each case: the sheet that replaces `four` while Gin's Save is held, then what opens: an entry card's
+  // label, the Review rows in order, or the empty sheet. Tonic holds an earlier 7 L on this phone.
+  it.each([
+    ["the next item removed", [red, gin, soda], "Soda, L, nothing typed"],
+    ["the sheet reordered", [red, tonic, gin, soda], "Soda, L, nothing typed"],
+    ["the next item kept in L", four, "Tonic, L, 7"],
+    ["the next item now in ml", [red, gin, { ...tonic, countUnit: "ml" }, soda], "Tonic, ml, nothing typed"],
+    ["every later item removed", [red, gin], [gap, ginSaved]],
+    ["the saved item removed", [red, tonic, soda], [gap, "Tonic: 7 L · Saved on this phone", "Soda: Not counted"]],
+    ["every item removed", [], null],
+  ])("opens the next row from the sheet as it is after a held Save: %s", async (_, after, opens) => {
+    const cards: string[] = [];
+    const countSheets = vi.fn().mockResolvedValueOnce([{ ...barSheet, items: four }]).mockResolvedValue([{ ...barSheet, items: after }]);
+    const h = await holdWrites({ api: { countSheets } }, () => void cards.push(document.body.textContent ?? ""));
+    const earlier = { sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i3", ingredientName: "Tonic", rawQty: 7, countedUnit: "L" };
+    await act(() => h.real(earlier));
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Gin" }));
+    type("42");
+    await h.tap(1);
+    await act(() => h.counts.refresh());
+    cards.length = 0;
+    await h.writes[0]();
+
+    if (opens === null) expect(screen.getByText("There is nothing on this area's sheet yet.")).toBeTruthy();
+    else if (typeof opens === "string") expect(screen.getByLabelText(opens)).toBeTruthy();
+    else expect(screen.getAllByRole("button", { name: /: / }).map((row) => row.getAttribute("aria-label"))).toEqual(opens);
+    // No commit on the way shows a removed item, or claims a unit changed or a count was lost.
+    expect(cards.filter((c) => /no longer on this sheet|Unit changed|[Nn]ot saved/.test(c))).toEqual([]);
+    // The earlier count is words only, and only on a card in another unit. A removed or moved row is never opened.
+    expect(screen.queryByText("Saved earlier: 7 L · Saved on this phone") !== null).toBe(opens === "Tonic, ml, nothing typed");
+    if (opens === "Soda, L, nothing typed") expect(cards.filter((c) => c.includes("TonicCount in"))).toEqual([]);
+    expect([h.saveCount.mock.calls.length, h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 1, 1]);
+    const rows = await h.outbox.entriesFor("S1", "Bar");
+    expect(rows.map((e) => e.command)).toEqual([earlier, expect.objectContaining({ ingredientId: "i2", claimRevision: 2, rawQty: 42, countedUnit: "L" })]);
   });
 
   it("leaves Gin alone when the chef skips there before Shiraz settles", async () => {

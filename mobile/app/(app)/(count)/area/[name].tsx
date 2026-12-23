@@ -142,6 +142,12 @@ export default function AreaCount() {
     setEntry(initial);
     setMessage(null);
   };
+  /** Moves on after a Save, by the sheet and answers as they are now, not as they were at the tap. */
+  const advance = (id: string) => {
+    const rows = store.getSnapshot().sheets.find((s) => s.categoryName === name)?.items ?? [];
+    const at = rows.findIndex((i) => i.ingredientId === id);
+    goTo(at < 0 ? undefined : rows[at + 1]); // a removed item's old place is not trusted: Review
+  };
   const index = view.mode === "count" ? items.findIndex((i) => i.ingredientId === view.item.ingredientId) : -1;
   const item = items[index];
   const held = view.mode === "count" ? unknown.current.get(markKey(view.item.ingredientId)) : undefined;
@@ -243,9 +249,7 @@ export default function AreaCount() {
     saved.current = null;
     setBusy(false);
     if (owner !== "own" || shown.current !== done) return;
-    const rows = store.getSnapshot().sheets.find((s) => s.categoryName === name)?.items ?? [];
-    const at = rows.findIndex((i) => i.ingredientId === done.item.ingredientId);
-    goTo(at < 0 ? undefined : rows[at + 1]);
+    advance(done.item.ingredientId);
   };
   useFocusEffect(useCallback(() => onReturn.current(), []));
 
@@ -390,7 +394,6 @@ export default function AreaCount() {
     const owner = ownerState();
     if (owner === "changed") return setReads((n) => n + 1);
     if (owner === "inactive" || value === null || now?.countUnit !== unit) return;
-    const next = items[index + 1];
     used.current = view;
     const key = markKey(item.ingredientId);
     called.current.add(item.ingredientId);
@@ -423,7 +426,7 @@ export default function AreaCount() {
     if (shown.current !== view || after !== "own") return;
     if (!failure) {
       AccessibilityInfo.announceForAccessibility("Saved on this phone");
-      return goTo(next);
+      return advance(item.ingredientId);
     }
     // Android reads the live region. iOS needs telling.
     if (Platform.OS === "ios") AccessibilityInfo.announceForAccessibility(lost ? check : NOT_SAVED);
