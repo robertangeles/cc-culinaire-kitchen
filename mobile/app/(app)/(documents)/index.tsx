@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useSession } from "../../../src/runtime/appContext";
 import { useDocuments } from "../../../src/compliance/DocumentsProvider";
@@ -10,7 +10,7 @@ import { Button } from "../../../src/ui/Button";
 import { ScreenHeader } from "../../../src/ui/ScreenHeader";
 import { SectionLabel } from "../../../src/ui/SectionLabel";
 import { ServerPage } from "../../../src/ui/ServerPage";
-import { Chip, Surface, rowDivider } from "../../../src/ui/Surface";
+import { Chip, PressRow, Surface, rowDivider } from "../../../src/ui/Surface";
 import { Text } from "../../../src/ui/Text";
 import { space } from "../../../src/theme";
 import { useColors } from "../../../src/ui/theme";
@@ -44,12 +44,12 @@ export default function Documents() {
             {section.docs.map((d, i) => {
               const status = statusLabel(d, today);
               return (
-                <Pressable
+                <PressRow
                   key={d.complianceDocumentId}
                   accessibilityRole="button"
                   accessibilityLabel={`${d.documentType}, ${status}, ${expiryLine(d, today)}`}
                   onPress={() => router.push({ pathname: "/document", params: { id: d.complianceDocumentId } })}
-                  style={({ pressed }) => [{ padding: space.lg, gap: space.xs, backgroundColor: pressed ? c.surface : undefined }, rowDivider(i, c.border)]}
+                  style={[{ padding: space.lg, gap: space.xs }, rowDivider(i, c.border)]}
                 >
                   <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: space.sm }}>
                     <Text variant="heading" style={{ flexShrink: 1 }}>{d.documentType}</Text>
@@ -57,7 +57,7 @@ export default function Documents() {
                   </View>
                   <Text variant="meta">{expiryLine(d, today)}</Text>
                   {d.verificationStatus === "Rejected" && d.rejectionReason ? <Text variant="muted">What to fix: {d.rejectionReason}</Text> : null}
-                </Pressable>
+                </PressRow>
               );
             })}
           </Surface>

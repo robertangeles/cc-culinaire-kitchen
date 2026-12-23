@@ -5,6 +5,8 @@ import { Alert } from "react-native";
 import { useSyncExternalStore } from "react";
 import { harness, makeHarness } from "./harness";
 import { appleConfig, authApiMock, googleConfig, routerMock, sessionMock, sessionState } from "../testing/mocks";
+import { css, holdRow, rgb } from "../testing/held";
+import { palettes } from "../src/theme";
 
 vi.mock("../src/count/CountProvider", async () => {
   const { harness } = await import("./harness");
@@ -454,5 +456,15 @@ describe("account tab", () => {
     render(<Account />);
     fireEvent.click(screen.getByRole("button", { name: "Change location" }));
     expect(sessionMock.changeLocation).toHaveBeenCalled();
+  });
+});
+
+describe("shared card (#5321)", () => {
+  it("fills with surface, keeps its border, and an Account row held only draws the outline", async () => {
+    render(<Account />);
+    const row = screen.getByRole("button", { name: "My details" });
+    const card = css(row.parentElement as HTMLElement);
+    expect([card.backgroundColor, card.borderTopColor, card.borderTopLeftRadius]).toEqual([rgb(palettes.light.surface), rgb(palettes.light.border), "16px"]);
+    await holdRow(row);
   });
 });
