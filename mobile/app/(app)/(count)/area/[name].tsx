@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { AccessibilityInfo, Alert, Platform, Pressable, ScrollView, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -24,7 +24,10 @@ const SAVE_LABEL: Record<SaveState, string> = {
 };
 
 /** A count draft belongs to its ingredient, never to a list position: a refresh can move or remove rows. */
-type Editor = { mode: "review" } | { mode: "count"; item: SheetItem; initial: string; removed?: boolean; changedFrom?: string; lost?: string };
+type Editor =
+  | { mode: "review" }
+  // `scope` is the stock take and claim the card was selected under. `stale` latches once they change.
+  | { mode: "count"; item: SheetItem; scope: string; initial: string; stale?: { line: string | null }; removed?: boolean; changedFrom?: string; lost?: string };
 
 /** Digits only belong to the unit they were counted in. A count with no unit matches nothing. */
 const sameUnit = (answer: Answer, item: SheetItem) => answer.countedUnit !== "" && answer.countedUnit === item.countUnit;
@@ -55,9 +58,11 @@ export default function AreaCount() {
     return saved && sameUnit(saved, of) ? String(saved.rawQty) : "";
   };
 
+  // Read when called: a callback can run after the store has moved on and before the screen redraws.
+  const scopeNow = () => `${store.getSnapshot().session?.sessionId}|${store.getSnapshot().claims[name]?.claimRevision}`;
   const [view, setView] = useState<Editor>(() => {
     const first = items[firstUncounted(items, answers)];
-    return first ? { mode: "count", item: first, initial: prefill(first) } : { mode: "review" };
+    return first ? { mode: "count", item: first, scope: scopeNow(), initial: prefill(first) } : { mode: "review" };
   });
   const [entry, setEntry] = useState(() => (view.mode === "count" ? view.initial : ""));
   const [message, setMessage] = useState<string | null>(null);
@@ -69,12 +74,16 @@ export default function AreaCount() {
   // Saves nobody can vouch for. Save stays off for that ingredient and claim while this editor is mounted.
   const unknown = useRef(new Map<string, string | null>()); // each value is its status line
   const [, setReads] = useState(0);
-  const markKey = (id: string) => `${store.getSnapshot().session?.sessionId}|${store.getSnapshot().claims[name]?.claimRevision}|${id}`;
+  const markKey = (id: string) => `${scopeNow()}|${id}`;
+  const called = useRef(new Set<string>()); // ingredients this screen has called saveCount for
+  const isStale = () => view.mode === "count" && (!!view.stale || !store.getSnapshot().claims[name] || scopeNow() !== view.scope);
+  /** A callback from a card whose scope is gone does nothing but redraw, which shows the recovery view. */
+  const guard = (action: () => void) => () => (isStale() ? setReads((n) => n + 1) : action());
 
   /** Opens that item, or the review list when there is none. */
   const goTo = (next: SheetItem | undefined) => {
     const initial = next && !unknown.current.has(markKey(next.ingredientId)) ? prefill(next) : "";
-    setView(next ? { mode: "count", item: next, initial } : { mode: "review" });
+    setView(next ? { mode: "count", item: next, scope: scopeNow(), initial } : { mode: "review" });
     setEntry(initial);
     setMessage(null);
   };
@@ -82,27 +91,40 @@ export default function AreaCount() {
   const item = items[index];
   const held = view.mode === "count" ? unknown.current.get(markKey(view.item.ingredientId)) : undefined;
   const marked = held !== undefined;
+  const stale = isStale();
+  // Latched, and the draft is dropped: a claim that comes back must not bring the old number with it.
+  if (stale && view.mode === "count" && !view.stale) {
+    const id = view.item.ingredientId;
+    const unsent = view.lost !== undefined || (entry !== view.initial && parseEntry(entry) !== null);
+    const line = called.current.has(id)
+      ? `Check the count for ${view.item.ingredientName} before you rely on it.`
+      : unsent ? `The number you typed for ${view.item.ingredientName} was not saved.` : null;
+    setView({ mode: "count", item: view.item, scope: view.scope, initial: "", stale: { line } });
+    setEntry("");
+    setMessage(null);
+  }
   // Latched: a later refresh that brings the item back must not put Save back under the chef's thumb.
-  if (view.mode === "count" && !item && !view.removed && !busy) setView({ ...view, removed: true });
-  const removed = view.mode === "count" && view.removed ? view.item : null;
+  if (view.mode === "count" && !stale && !item && !view.removed && !busy) setView({ ...view, removed: true });
+  const removed = view.mode === "count" && !stale && view.removed ? view.item : null;
   // A typed number that was not saved is never dropped silently: ask first.
   const typed = view.mode === "count" && entry !== view.initial && parseEntry(entry) !== null;
   // An unconfirmed card claims no draft: any "not saved" about it could be false.
   const draft = view.mode !== "count" || marked ? undefined : typed ? `${entry} ${view.item.countUnit}` : view.lost;
   const unsaved = draft !== undefined;
   // A new unit starts a blank entry. What was typed stays only as words, in its old unit.
-  if (view.mode === "count" && item && !view.removed && !busy && item.countUnit !== view.item.countUnit) {
-    setView({ mode: "count", item, initial: "", changedFrom: view.item.countUnit, lost: draft });
+  if (view.mode === "count" && !stale && item && !view.removed && !busy && item.countUnit !== view.item.countUnit) {
+    setView({ mode: "count", item, scope: view.scope, initial: "", changedFrom: view.item.countUnit, lost: draft });
     setEntry("");
     setMessage(null);
   }
-  const leave = (action: () => void) => {
-    if (!unsaved) return action();
-    Alert.alert("Discard the number you typed?", "It has not been saved.", [
-      { text: "Keep typing", style: "cancel" },
-      { text: "Discard", style: "destructive", onPress: action },
-    ]);
-  };
+  const leave = (action: () => void) =>
+    guard(() => {
+      if (!unsaved) return action();
+      Alert.alert("Discard the number you typed?", "It has not been saved.", [
+        { text: "Keep typing", style: "cancel" },
+        { text: "Discard", style: "destructive", onPress: guard(action) },
+      ]);
+    })();
   const offline = snap.offline ? (
     <OfflineBanner text={unknown.current.size > 0 || message === NOT_SAVED ? "You're offline." : "You're offline. Counts are saved on this phone."} />
   ) : null;
@@ -111,15 +133,49 @@ export default function AreaCount() {
   useEffect(() => {
     if (gone) AccessibilityInfo.announceForAccessibility(lost ? `${gone}. ${lost} was not saved.` : gone);
   }, [gone]);
+  const recovery = useRef<ComponentRef<typeof View>>(null);
+  useEffect(() => {
+    if (stale && Platform.OS !== "web" && recovery.current) AccessibilityInfo.sendAccessibilityEvent(recovery.current, "focus");
+  }, [stale]);
+
+  // Ahead of every other view: nothing from the old card, no digits and no retry.
+  if (view.mode === "count" && stale) {
+    const { session, claims, phase, offline: cut } = snap;
+    const ended = !session && phase === "none" && !cut;
+    const areas = "Go to areas to continue.";
+    const [title, next] = !session
+      ? ended ? ["This stock take is no longer open", "Go to areas to check for an open stock take."] : ["Checking the stock take", areas]
+      : session.countMode !== "AREA" ? ["Counting has changed", areas]
+      : !view.scope.startsWith(`${session.sessionId}|`) ? ["A new stock take is open", areas]
+      : !claims[name] ? [`You no longer hold ${name}`, `Go to areas to see whether ${name} is available.`]
+      : [`${name} was started again`, areas];
+    const line = ended || session?.countMode === "AREA" ? view.stale?.line : null;
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+        <ScrollView contentContainerStyle={{ padding: space.xl }}>
+          <Column style={{ gap: space.lg }}>
+            {cut ? <OfflineBanner text="You're offline." /> : null}
+            <View ref={recovery} accessible tabIndex={-1} style={{ gap: space.lg }}>
+              <Text variant="title">{title}</Text>
+              {line ? <Text variant="error">{line}</Text> : null}
+              <Text>{next}</Text>
+            </View>
+            <Button label="Back to areas" onPress={() => router.back()} />
+          </Column>
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
 
   if (removed) {
-    const exit = items.length ? () => goTo(undefined) : () => router.back();
+    const exit = guard(items.length ? () => goTo(undefined) : () => router.back());
     const way = items.length ? `review ${name}` : "go back to areas";
-    const confirm = () =>
-      Alert.alert(`Discard ${lost} for ${removed.ingredientName}?`, "It has not been saved.", [
+    // No digits or name in the prompt: it can outlive the scope they were typed in.
+    const confirm = guard(() =>
+      Alert.alert("Discard the number you typed?", "It has not been saved.", [
         { text: "Keep", style: "cancel" },
         { text: "Discard", style: "destructive", onPress: exit },
-      ]);
+      ]));
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
         <ScrollView contentContainerStyle={{ padding: space.xl }}>
@@ -216,10 +272,13 @@ export default function AreaCount() {
     if (marked || shown.current !== view || used.current === view) return;
     // The sheet may have changed since this button was drawn.
     const now = store.getSnapshot().sheets.find((s) => s.categoryName === name)?.items.find((i) => i.ingredientId === item.ingredientId);
+    // saveCount reads the session and claim at call time: a stale tap would queue the old number under the new ones.
+    if (isStale()) return setReads((n) => n + 1);
     if (value === null || now?.countUnit !== unit) return;
     const next = items[index + 1];
     used.current = view;
     const key = markKey(item.ingredientId);
+    called.current.add(item.ingredientId);
     let failure: unknown;
     setBusy(true);
     try {
@@ -239,8 +298,8 @@ export default function AreaCount() {
         });
     }
     setBusy(false);
-    // The chef moved on while this was saving: leave the card now showing alone.
-    if (shown.current !== view) return;
+    // The chef moved on, or the scope did, while this was saving: say and move nothing.
+    if (shown.current !== view || isStale()) return;
     if (!failure) {
       AccessibilityInfo.announceForAccessibility("Saved on this phone");
       return goTo(next);
