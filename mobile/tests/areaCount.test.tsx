@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { useSyncExternalStore } from "react";
+import { act, cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { Profiler, useSyncExternalStore } from "react";
 import { barSheet, makeHarness } from "./harness";
 import { ApiError } from "../src/api/client";
 import { reduceMotion, routerMock, searchParams } from "../testing/mocks";
@@ -16,6 +16,25 @@ vi.mock("../src/count/CountProvider", async () => {
   };
 });
 
+/** The signed-in chef and kitchen. `set` publishes them; with `held` the screen is not told. */
+const signIn = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const at = (userId: number, storeLocationId: string) => ({ state: { phase: "ready", user: { userId }, location: { storeLocationId } } });
+  let snapshot = at(1, "L1");
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (l: () => void) => (listeners.add(l), () => void listeners.delete(l)),
+    set: (userId = 1, location = "L1", held = false) => {
+      snapshot = at(userId, location);
+      if (!held) listeners.forEach((l) => l());
+    },
+  };
+});
+vi.mock("../src/runtime/appContext", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return { session: signIn, useSession: () => useSyncExternalStore(signIn.subscribe, signIn.getSnapshot) };
+});
+
 import AreaCount from "../app/(app)/(count)/area/[name]";
 
 const key = (label: string) => fireEvent.click(screen.getByRole("button", { name: label }));
@@ -26,6 +45,7 @@ const saveButton = () => screen.getByRole("button", { name: /Save and next|Savin
 
 beforeEach(() => {
   searchParams.current = { name: "Bar" };
+  signIn.set();
 });
 
 describe("count screen", () => {
@@ -736,6 +756,105 @@ describe("a draft does not outlive its stock take or claim", () => {
     expect(routerMock.back).not.toHaveBeenCalled();
     h.noDigits();
     alert.mockRestore();
+  });
+
+  /** A Gin draft again, recording the text of every committed frame. */
+  async function watched() {
+    const h = await ginDraft();
+    h.view.unmount();
+    const frames: string[] = [];
+    const screenNow = () => <Profiler id="count" onRender={() => void frames.push(document.body.textContent ?? "")}><AreaCount /></Profiler>;
+    const view = render(screenNow());
+    key("Jump to Gin");
+    type("42");
+    /** Only the recovery view, from the first frame after the change. */
+    const retired = () => {
+      expect(screen.getByText("Counting has changed")).toBeTruthy();
+      expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Back to areas"]);
+      expect(frames.join(" ")).not.toMatch(/Gin|Shiraz|Bar|42/);
+      h.noDigits();
+    };
+    frames.length = 0;
+    return { ...h, frames, retired, redraw: () => view.rerender(screenNow()) };
+  }
+
+  it.each<[string, (h: Awaited<ReturnType<typeof watched>>) => unknown]>([
+    ["account", () => signIn.set(2)],
+    ["location", () => signIn.set(1, "L2")],
+    ["area", (h) => ((searchParams.current = { name: "Kitchen" }), h.redraw())],
+    ["store", async (h) => (await makeHarness(), h.redraw())],
+    ["counting mode", (h) => (h.api.activeSession.mockResolvedValue({ ...h.counts.getSnapshot().session!, countMode: "CATEGORY" }), h.counts.refresh())],
+  ])("%s change: no old name or number in any frame, and the editor stays retired", async (_, change) => {
+    const h = await watched();
+    await act(async () => void (await change(h)));
+    h.retired();
+    await act(async () => signIn.set());
+    searchParams.current = { name: "Bar" };
+    h.redraw();
+    h.retired();
+    expect([h.saveCount.mock.calls.length, h.rows.size]).toEqual([0, 0]);
+  });
+
+  it.each([["account", 2, "L1"], ["location", 1, "L2"]] as const)("%s changed and not yet redrawn: old Save and Discard do nothing", async (_, user, location) => {
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    for (const stale of ["save", "discard"]) {
+      signIn.set();
+      const h = await watched();
+      if (stale === "discard") key("Previous");
+      signIn.set(user, location, true);
+      expect(screen.getByLabelText("Gin, L, 42")).toBeTruthy(); // not redrawn yet
+      h.frames.length = 0;
+      if (stale === "save") fireEvent.click(saveButton());
+      else await act(async () => (alert.mock.calls[0][2] as Array<{ onPress?: () => void }>)[1].onPress!());
+      h.retired();
+      expect([h.saveCount.mock.calls.length, h.rows.size, routerMock.back.mock.calls.length]).toEqual([0, 0, 0]);
+      cleanup();
+    }
+    alert.mockRestore();
+  });
+
+  it.each([["account", 2, "L1"], ["location", 1, "L2"]] as const)("%s changed during a Save: it settles without speech or a next card", async (_, user, location) => {
+    const h = await watched();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const real = h.outbox.enqueue;
+    vi.spyOn(h.outbox, "enqueue").mockImplementation(async (...args) => (await held, real(...args)));
+    fireEvent.click(saveButton());
+    signIn.set(user, location, true);
+    h.frames.length = 0;
+    await act(async () => (release(), new Promise((done) => setTimeout(done))));
+    h.retired();
+    expect([h.saveCount.mock.calls.length, h.rows.size, h.announce.mock.calls.length]).toEqual([1, 1, 0]);
+  });
+
+  it("retires the review list too, and its old Submit sends nothing", async () => {
+    const h = await watched();
+    key("Review");
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation((_, __, buttons) => buttons![1].onPress!());
+    cleanup();
+    render(<AreaCount />);
+    for (const digit of ["1", "2"]) {
+      type(digit);
+      await act(async () => void fireEvent.click(saveButton()));
+    }
+    await act(() => h.outbox.drain());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Submit area" }).getAttribute("aria-disabled")).not.toBe("true"));
+    signIn.set(2, "L1", true);
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Submit area" })));
+    expect(screen.getByText("Counting has changed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Submit|Shiraz/ })).toBeNull();
+    expect(h.api.submitArea).not.toHaveBeenCalled();
+    alert.mockRestore();
+  });
+
+  it("keeps the draft and saves it when the same account and location are published again", async () => {
+    const h = await watched();
+    await act(async () => signIn.set());
+    expect(screen.getByLabelText("Gin, L, 42")).toBeTruthy();
+    await act(async () => void fireEvent.click(saveButton()));
+    expect([...h.rows.values()].map((r) => r.command.rawQty)).toEqual([42]);
   });
 
   it("does not run Discard from a prompt left open across a claim change", async () => {
