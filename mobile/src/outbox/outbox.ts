@@ -324,8 +324,9 @@ export function createOutbox({ store, send, handlers = [], now, newId, getUserId
 
   /** Save a command on the phone. Returns the entry, or null when it cancelled an unsent one (so nothing needs sending). */
   function enqueueCommand<C>(type: string, command: C, onWrite?: OnWrite): Promise<OutboxEntry<C> | null> {
+    // The account that asked, read now: the queue may get to this after another account has signed in.
+    const userId = getUserId();
     return locked(async () => {
-      const userId = getUserId();
       if (userId === null) throw new Error("You must be signed in to save this.");
       const handler = registry.get(type);
       if (!handler) throw new Error(`Unknown command type ${type}`);

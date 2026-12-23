@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { useSyncExternalStore } from "react";
+import { act, cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { Profiler, useSyncExternalStore } from "react";
 import { barSheet, makeHarness } from "./harness";
 import { ApiError } from "../src/api/client";
 import { reduceMotion, routerMock, searchParams } from "../testing/mocks";
@@ -16,6 +16,25 @@ vi.mock("../src/count/CountProvider", async () => {
   };
 });
 
+/** The signed-in chef and kitchen. `set` publishes them; with `held` the screen is not told. */
+const signIn = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const at = (userId: number, storeLocationId: string) => ({ state: { phase: "ready", user: { userId }, location: { storeLocationId } } });
+  let snapshot = at(1, "L1");
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (l: () => void) => (listeners.add(l), () => void listeners.delete(l)),
+    set: (userId = 1, location = "L1", held = false) => {
+      snapshot = at(userId, location);
+      if (!held) listeners.forEach((l) => l());
+    },
+  };
+});
+vi.mock("../src/runtime/appContext", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return { session: signIn, useSession: () => useSyncExternalStore(signIn.subscribe, signIn.getSnapshot) };
+});
+
 import AreaCount from "../app/(app)/(count)/area/[name]";
 
 const key = (label: string) => fireEvent.click(screen.getByRole("button", { name: label }));
@@ -26,6 +45,7 @@ const saveButton = () => screen.getByRole("button", { name: /Save and next|Savin
 
 beforeEach(() => {
   searchParams.current = { name: "Bar" };
+  signIn.set();
 });
 
 describe("count screen", () => {
@@ -640,7 +660,7 @@ describe("a draft does not outlive its stock take or claim", () => {
   async function ginDraft() {
     const { AccessibilityInfo } = await import("react-native");
     const announce = vi.spyOn(AccessibilityInfo, "announceForAccessibility").mockImplementation(() => {});
-    const h = await makeHarness();
+    const h = await makeHarness({ getUserId: () => signIn.getSnapshot().state.user.userId });
     const saveCount = vi.spyOn(h.counts, "saveCount");
     // While `redraw.held`, the store moves on and the screen keeps its old render.
     const redraw = { held: false };
@@ -693,7 +713,7 @@ describe("a draft does not outlive its stock take or claim", () => {
   it("queues one Save to the original scope when nothing changes", async () => {
     const h = await ginDraft();
     await act(async () => void fireEvent.click(saveButton()));
-    expect([...h.rows.values()].map((r) => r.command)).toEqual([expect.objectContaining({ sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i2", rawQty: 42, countedUnit: "L" })]);
+    expect([...h.rows.values()]).toEqual([expect.objectContaining({ userId: 1, command: expect.objectContaining({ sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i2", rawQty: 42, countedUnit: "L" }) })]);
   });
 
   it.each(["before", "after"])("says and moves nothing when a pending Save settles %s the recovery redraw", async (when) => {
@@ -736,6 +756,147 @@ describe("a draft does not outlive its stock take or claim", () => {
     expect(routerMock.back).not.toHaveBeenCalled();
     h.noDigits();
     alert.mockRestore();
+  });
+
+  /** A Gin draft again, recording the text of every committed frame. */
+  async function watched() {
+    const h = await ginDraft();
+    h.view.unmount();
+    const frames: string[] = [];
+    const screenNow = () => <Profiler id="count" onRender={() => void frames.push(document.body.textContent ?? "")}><AreaCount /></Profiler>;
+    const view = render(screenNow());
+    key("Jump to Gin");
+    type("42");
+    /** Only the recovery view, from the first frame after the change. */
+    const retired = () => {
+      expect(screen.getByText("Counting has changed")).toBeTruthy();
+      expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Back to areas"]);
+      expect(frames.join(" ")).not.toMatch(/Gin|Shiraz|Bar|42/);
+      h.noDigits();
+    };
+    frames.length = 0;
+    return { ...h, frames, retired, redraw: () => view.rerender(screenNow()) };
+  }
+
+  it.each<[string, (h: Awaited<ReturnType<typeof watched>>) => unknown]>([
+    ["account", () => signIn.set(2)],
+    ["location", () => signIn.set(1, "L2")],
+    ["area", (h) => ((searchParams.current = { name: "Kitchen" }), h.redraw())],
+    ["store", async (h) => (await makeHarness(), h.redraw())],
+    ["counting mode", (h) => (h.api.activeSession.mockResolvedValue({ ...h.counts.getSnapshot().session!, countMode: "CATEGORY" }), h.counts.refresh())],
+  ])("%s change: no old name or number in any frame, and the editor stays retired", async (_, change) => {
+    const h = await watched();
+    await act(async () => void (await change(h)));
+    h.retired();
+    await act(async () => signIn.set());
+    searchParams.current = { name: "Bar" };
+    h.redraw();
+    h.retired();
+    expect([h.saveCount.mock.calls.length, h.rows.size]).toEqual([0, 0]);
+  });
+
+  /** Counts reads of the card before Gin. Recovery hides a move, so this is how a test sees one. */
+  function watchPrevious(h: Awaited<ReturnType<typeof watched>>) {
+    let reads = 0;
+    const previous = h.counts.getSnapshot().sheets.find((s) => s.categoryName === "Bar")!.items[0];
+    Object.defineProperty(previous, "ingredientId", { enumerable: true, get: () => (reads++, "i1") });
+    return () => reads;
+  }
+
+  it("control: with the same account and location, Discard reads the previous card and moves to it", async () => {
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    const h = await watched();
+    key("Previous");
+    const reads = watchPrevious(h);
+    let moved = 0;
+    act(() => {
+      (alert.mock.calls[0][2] as Array<{ onPress?: () => void }>)[1].onPress!();
+      moved = reads(); // before the redraw, which reads the sheet too
+    });
+    expect(moved).toBeGreaterThan(0);
+    expect(screen.getByText("Bar · item 1 of 2")).toBeTruthy();
+    alert.mockRestore();
+  });
+
+  it.each([["account", 2, "L1"], ["location", 1, "L2"]] as const)("%s changed and not yet redrawn: old Save and Discard do nothing", async (_, user, location) => {
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    for (const stale of ["save", "discard"]) {
+      signIn.set();
+      const h = await watched();
+      if (stale === "discard") key("Previous");
+      signIn.set(user, location, true);
+      expect(screen.getByLabelText("Gin, L, 42")).toBeTruthy(); // not redrawn yet
+      h.frames.length = 0;
+      const reads = watchPrevious(h);
+      let moved = 0;
+      act(() => {
+        if (stale === "save") fireEvent.click(saveButton());
+        else (alert.mock.calls[0][2] as Array<{ onPress?: () => void }>)[1].onPress!();
+        moved = reads(); // before the redraw, which reads the sheet too
+      });
+      // Discard never reads the card it would move to. Save reads it while finding its own item.
+      if (stale === "discard") expect(moved).toBe(0);
+      h.retired();
+      expect([h.saveCount.mock.calls.length, h.rows.size, routerMock.back.mock.calls.length]).toEqual([0, 0, 0]);
+      cleanup();
+    }
+    alert.mockRestore();
+  });
+
+  it.each([["account", 2, "L1"], ["location", 1, "L2"]] as const)("%s changed while a Save waits in the queue: it stays with account 1, without speech or a next card", async (_, user, location) => {
+    const h = await watched();
+    // Account 2 already has its own count of this item.
+    const command = { sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i2", ingredientName: "Gin", rawQty: 7, countedUnit: "L" };
+    const theirs = { id: "theirs", userId: 2, type: "count.saveLine", version: 1, status: "SAVED_LOCAL" as const, command, attempts: 0, serverFailures: 0, nextAttemptAt: 0, createdAt: 1, updatedAt: 1 };
+    h.rows.set(theirs.id, theirs);
+    // An earlier queue job holds the lock: the Save is accepted and its write has not started.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(h.store, "list").mockImplementationOnce(async () => (await held, []));
+    void h.outbox.discard("none");
+    fireEvent.click(saveButton());
+    signIn.set(user, location, true);
+    h.frames.length = 0;
+    await act(async () => (release(), new Promise((done) => setTimeout(done))));
+    h.retired();
+    expect(h.rows.get("theirs")).toEqual(theirs);
+    expect([...h.rows.values()].filter((r) => r.id !== "theirs")).toEqual([expect.objectContaining({ userId: 1, command: { ...command, rawQty: 42 } })]);
+    expect([h.saveCount.mock.calls.length, h.announce.mock.calls.length]).toEqual([1, 0]);
+  });
+
+  it.each(["before", "during"])("retires the review list too when the account changes %s a Submit", async (when) => {
+    const h = await watched();
+    key("Review");
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation((_, __, buttons) => buttons![1].onPress!());
+    cleanup();
+    render(<AreaCount />);
+    for (const digit of ["1", "2"]) {
+      type(digit);
+      await act(async () => void fireEvent.click(saveButton()));
+    }
+    await act(() => h.outbox.drain());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Submit area" }).getAttribute("aria-disabled")).not.toBe("true"));
+    let release = () => {};
+    h.api.submitArea.mockImplementation(() => new Promise((resolve) => (release = () => resolve({ ok: true }))));
+    if (when === "before") signIn.set(2, "L1", true);
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Submit area" })));
+    if (when === "during") signIn.set(2, "L1", true);
+    await act(async () => (release(), new Promise((done) => setTimeout(done))));
+    expect(screen.getByText("Counting has changed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Submit|Shiraz/ })).toBeNull();
+    expect([h.api.submitArea.mock.calls.length, routerMock.replace.mock.calls.length]).toEqual([when === "before" ? 0 : 1, 0]);
+    alert.mockRestore();
+  });
+
+  it("keeps the draft and saves it when the same account and location are published again", async () => {
+    const h = await watched();
+    await act(async () => signIn.set());
+    expect(screen.getByLabelText("Gin, L, 42")).toBeTruthy();
+    await act(async () => void fireEvent.click(saveButton()));
+    expect([...h.rows.values()].map((r) => r.command.rawQty)).toEqual([42]);
   });
 
   it("does not run Discard from a prompt left open across a claim change", async () => {

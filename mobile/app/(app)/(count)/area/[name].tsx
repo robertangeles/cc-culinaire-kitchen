@@ -3,6 +3,7 @@ import { AccessibilityInfo, Alert, Platform, Pressable, ScrollView, View } from 
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useCount } from "../../../../src/count/CountProvider";
+import { session as signIn, useSession } from "../../../../src/runtime/appContext";
 import { SaveUnknownError } from "../../../../src/count/countStore";
 import { buildAnswers, firstUncounted, reviewRows, submitCheck, type Answer, type SaveState, type SheetItem } from "../../../../src/count/countFlow";
 import { limitMessage, parseEntry, press, type Key } from "../../../../src/count/keypad";
@@ -34,12 +35,32 @@ const sameUnit = (answer: Answer, item: SheetItem) => answer.countedUnit !== "" 
 
 const NOT_SAVED = "That count wasn't saved. Try again.";
 
+/** Whose kitchen is on the phone right now. Read when called: it changes before the screen redraws. */
+const ownerNow = () => {
+  const s = signIn.getSnapshot().state;
+  return s.phase === "ready" ? `${s.user.userId}|${s.location.storeLocationId}` : "";
+};
+
 /** Count one area item by item in shelf order, then review the whole area and submit it. */
 export default function AreaCount() {
   const { name } = useLocalSearchParams<{ name: string }>();
   const { store, snap } = useCount();
   const router = useRouter();
   const c = useColors();
+  useSession(); // redraw on an account or location change, which need not reach the count store
+
+  // This editor belongs to the account, location, store and area it opened under. Once one differs, or the stock
+  // take counts by category, it is retired for good, review list included.
+  const [bound] = useState(() => ({ owner: ownerNow(), store, name }));
+  const live = useRef({ store, name });
+  live.current = { store, name };
+  const left = useRef(false);
+  const otherScope = () => {
+    const take = bound.store.getSnapshot().session;
+    left.current ||= ownerNow() !== bound.owner || live.current.store !== bound.store || live.current.name !== bound.name
+      || (!!take && take.countMode !== "AREA");
+    return left.current;
+  };
 
   const items = snap.sheets.find((s) => s.categoryName === name)?.items ?? [];
   const answers = store.answers(name);
@@ -76,7 +97,7 @@ export default function AreaCount() {
   const [, setReads] = useState(0);
   const markKey = (id: string) => `${scopeNow()}|${id}`;
   const called = useRef(new Set<string>()); // ingredients this screen has called saveCount for
-  const isStale = () => view.mode === "count" && (!!view.stale || !store.getSnapshot().claims[name] || scopeNow() !== view.scope);
+  const isStale = () => otherScope() || (view.mode === "count" && (!!view.stale || !store.getSnapshot().claims[name] || scopeNow() !== view.scope));
   /**
    * A callback from a replaced card, or one whose scope is gone, only redraws. A Discard prompt left open
    * stays retired even when the old session and claim come back.
@@ -142,17 +163,18 @@ export default function AreaCount() {
   }, [stale]);
 
   // Ahead of every other view: nothing from the old card, no digits and no retry.
-  if (view.mode === "count" && stale) {
+  if (stale) {
     const { session, claims, phase, offline: cut } = snap;
+    const other = left.current;
     const ended = !session && phase === "none" && !cut;
     const areas = "Go to areas to continue.";
-    const [title, next] = !session
+    const [title, next] = other ? ["Counting has changed", areas]
+      : !session
       ? ended ? ["This stock take is no longer open", "Go to areas to check for an open stock take."] : ["Checking the stock take", areas]
-      : session.countMode !== "AREA" ? ["Counting has changed", areas]
-      : !view.scope.startsWith(`${session.sessionId}|`) ? ["A new stock take is open", areas]
+      : view.mode === "count" && !view.scope.startsWith(`${session.sessionId}|`) ? ["A new stock take is open", areas]
       : !claims[name] ? [`You no longer hold ${name}`, `Go to areas to see whether ${name} is available.`]
       : [`${name} was started again`, areas];
-    const line = ended || session?.countMode === "AREA" ? view.stale?.line : null;
+    const line = !other && (ended || session) && view.mode === "count" ? view.stale?.line : null;
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
         <ScrollView contentContainerStyle={{ padding: space.xl }}>
@@ -215,10 +237,12 @@ export default function AreaCount() {
     ].filter(Boolean);
 
     const submit = async () => {
+      if (isStale()) return setReads((n) => n + 1);
       setBusy(true);
       setMessage(null);
       const result = await store.submit(name);
       setBusy(false);
+      if (isStale()) return; // the scope changed while this was submitting: say and move nothing
       if (result.ok) router.replace("/");
       else if (result.reason === "missing") setMessage(`${result.message}`);
       else if (result.reason === "blocked") setMessage("Finish the counts above first.");
