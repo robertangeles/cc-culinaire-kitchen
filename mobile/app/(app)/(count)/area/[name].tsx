@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import { AccessibilityInfo, Alert, Pressable, ScrollView, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AccessibilityInfo, Alert, Platform, Pressable, ScrollView, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useCount } from "../../../../src/count/CountProvider";
+import { SaveUnknownError } from "../../../../src/count/countStore";
 import { buildAnswers, firstUncounted, reviewRows, submitCheck, type Answer, type SaveState, type SheetItem } from "../../../../src/count/countFlow";
 import { limitMessage, parseEntry, press, type Key } from "../../../../src/count/keypad";
 import { CardTransition } from "../../../../src/ui/CardTransition";
@@ -27,6 +28,8 @@ type Editor = { mode: "review" } | { mode: "count"; item: SheetItem; initial: st
 
 /** Digits only belong to the unit they were counted in. A count with no unit matches nothing. */
 const sameUnit = (answer: Answer, item: SheetItem) => answer.countedUnit !== "" && answer.countedUnit === item.countUnit;
+
+const NOT_SAVED = "That count wasn't saved. Try again.";
 
 /** Count one area item by item in shelf order, then review the whole area and submit it. */
 export default function AreaCount() {
@@ -59,22 +62,33 @@ export default function AreaCount() {
   const [entry, setEntry] = useState(() => (view.mode === "count" ? view.initial : ""));
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Refs, not `busy`: a second tap can arrive before the redraw. Each `view` object gets one Save.
+  const shown = useRef(view);
+  shown.current = view;
+  const used = useRef<Editor | null>(null);
+  // Saves nobody can vouch for. Save stays off for that ingredient and claim while this editor is mounted.
+  const unknown = useRef(new Map<string, string | null>()); // each value is its status line
+  const [, setReads] = useState(0);
+  const markKey = (id: string) => `${store.getSnapshot().session?.sessionId}|${store.getSnapshot().claims[name]?.claimRevision}|${id}`;
 
   /** Opens that item, or the review list when there is none. */
   const goTo = (next: SheetItem | undefined) => {
-    const initial = next ? prefill(next) : "";
+    const initial = next && !unknown.current.has(markKey(next.ingredientId)) ? prefill(next) : "";
     setView(next ? { mode: "count", item: next, initial } : { mode: "review" });
     setEntry(initial);
     setMessage(null);
   };
   const index = view.mode === "count" ? items.findIndex((i) => i.ingredientId === view.item.ingredientId) : -1;
   const item = items[index];
+  const held = view.mode === "count" ? unknown.current.get(markKey(view.item.ingredientId)) : undefined;
+  const marked = held !== undefined;
   // Latched: a later refresh that brings the item back must not put Save back under the chef's thumb.
   if (view.mode === "count" && !item && !view.removed && !busy) setView({ ...view, removed: true });
   const removed = view.mode === "count" && view.removed ? view.item : null;
   // A typed number that was not saved is never dropped silently: ask first.
   const typed = view.mode === "count" && entry !== view.initial && parseEntry(entry) !== null;
-  const draft = view.mode !== "count" ? undefined : typed ? `${entry} ${view.item.countUnit}` : view.lost;
+  // An unconfirmed card claims no draft: any "not saved" about it could be false.
+  const draft = view.mode !== "count" || marked ? undefined : typed ? `${entry} ${view.item.countUnit}` : view.lost;
   const unsaved = draft !== undefined;
   // A new unit starts a blank entry. What was typed stays only as words, in its old unit.
   if (view.mode === "count" && item && !view.removed && !busy && item.countUnit !== view.item.countUnit) {
@@ -89,6 +103,9 @@ export default function AreaCount() {
       { text: "Discard", style: "destructive", onPress: action },
     ]);
   };
+  const offline = snap.offline ? (
+    <OfflineBanner text={unknown.current.size > 0 || message === NOT_SAVED ? "You're offline." : "You're offline. Counts are saved on this phone."} />
+  ) : null;
   const gone = removed ? `${removed.ingredientName} is no longer on this sheet` : null;
   const lost = removed ? draft : undefined;
   useEffect(() => {
@@ -154,7 +171,7 @@ export default function AreaCount() {
         <ScrollView contentContainerStyle={{ padding: space.xl }}>
           <Column style={{ gap: space.md }}>
             <Text variant="title">Review {name}</Text>
-            {snap.offline ? <OfflineBanner text="You're offline. Counts are saved on this phone." /> : null}
+            {offline}
             <Surface>
             {rows.map((r, i) => (
               <Pressable
@@ -187,27 +204,52 @@ export default function AreaCount() {
   const value = parseEntry(entry);
   const unit = view.item.countUnit;
   // Shown as words only: a count not proven to be from this claim, or in another unit.
-  const earlier = current && (!scoped || !sameUnit(current, view.item)) ? current : undefined;
+  const earlier = current && (!scoped || !sameUnit(current, view.item) || message === NOT_SAVED) ? current : undefined;
+  const check = `Check the current count for ${item.ingredientName} before you count it again.`;
 
   const onKey = (key: Key) => {
     setMessage(limitMessage(entry, key));
     setEntry(press(entry, key));
   };
   const save = async () => {
+    // A repeat tap, or one from a card that has since been replaced, does nothing.
+    if (marked || shown.current !== view || used.current === view) return;
     // The sheet may have changed since this button was drawn.
     const now = store.getSnapshot().sheets.find((s) => s.categoryName === name)?.items.find((i) => i.ingredientId === item.ingredientId);
     if (value === null || now?.countUnit !== unit) return;
     const next = items[index + 1];
+    used.current = view;
+    const key = markKey(item.ingredientId);
+    let failure: unknown;
     setBusy(true);
     try {
       await store.saveCount(name, { ingredientId: item.ingredientId, ingredientName: item.ingredientName, rawQty: value, countedUnit: unit });
-      AccessibilityInfo.announceForAccessibility("Saved on this phone");
-      goTo(next);
-    } catch {
-      setMessage("That count wasn't saved. Try again.");
-    } finally {
-      setBusy(false);
+    } catch (err) {
+      failure = err ?? new Error();
     }
+    const lost = failure instanceof SaveUnknownError;
+    if (failure instanceof SaveUnknownError) {
+      unknown.current.set(key, `Checking the count for ${item.ingredientName}.`);
+      void failure
+        .match()
+        .catch(() => undefined)
+        .then((found) => {
+          unknown.current.set(key, found ? `${item.ingredientName}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null);
+          setReads((n) => n + 1);
+        });
+    }
+    setBusy(false);
+    // The chef moved on while this was saving: leave the card now showing alone.
+    if (shown.current !== view) return;
+    if (!failure) {
+      AccessibilityInfo.announceForAccessibility("Saved on this phone");
+      return goTo(next);
+    }
+    // Android reads the live region. iOS needs telling.
+    if (Platform.OS === "ios") AccessibilityInfo.announceForAccessibility(lost ? check : NOT_SAVED);
+    if (lost) setEntry("");
+    setMessage(lost ? null : NOT_SAVED);
+    setView(lost ? { ...view, initial: "" } : { ...view }); // a new card object, so a fresh tap can retry
   };
 
   return (
@@ -215,14 +257,14 @@ export default function AreaCount() {
       <ScrollView contentContainerStyle={{ padding: space.xl }} keyboardShouldPersistTaps="handled">
         <Column style={{ gap: space.lg }}>
           <Text variant="meta">{name} · item {index + 1} of {items.length}</Text>
-          {snap.offline ? <OfflineBanner text="You're offline. Counts are saved on this phone." /> : null}
+          {offline}
           <CardTransition itemKey={item.ingredientId}>
             <Text variant="title" style={{ fontSize: fontSize.item }}>{item.ingredientName}</Text>
             {item.alsoIn.length > 0 ? <Text variant="meta">Also in {item.alsoIn.join(", ")}</Text> : null}
             <Text variant="meta">Count in {unit}</Text>
             {view.changedFrom !== undefined ? <Text variant="meta">Unit changed from {view.changedFrom || "an unknown unit"} to {unit}.</Text> : null}
-            {view.lost ? <Text variant="error">Not saved: {view.lost}</Text> : null}
-            {earlier ? (
+            {view.lost && !marked ? <Text variant="error">Not saved: {view.lost}</Text> : null}
+            {earlier && !marked ? (
               <Text variant={earlier.saveState === "needs_attention" ? "error" : "muted"}>
                 {earlier.saveState === "needs_attention" ? "Earlier count" : "Saved earlier"}
                 {earlier.countedUnit ? `: ${earlier.rawQty} ${earlier.countedUnit}` : " in an unknown unit"} · {SAVE_LABEL[earlier.saveState]}
@@ -230,17 +272,18 @@ export default function AreaCount() {
             ) : null}
             <Text
               accessibilityLiveRegion="polite"
-              accessibilityLabel={`${item.ingredientName}, ${unit}, ${entry === "" ? "nothing typed" : entry}`}
+              accessibilityLabel={`${item.ingredientName}, ${unit}, ${marked || entry === "" ? "nothing typed" : entry}`}
               style={{ fontFamily: fontFamily.uiStrong, fontSize: fontSize.number, fontVariant: ["tabular-nums"] }}
             >
-              {entry === "" ? "–" : entry}
+              {marked || entry === "" ? "–" : entry}
             </Text>
-            {current && !earlier ? <Text variant={current.saveState === "needs_attention" ? "error" : "muted"}>{SAVE_LABEL[current.saveState]}</Text> : null}
+            {current && !earlier && !marked ? <Text variant={current.saveState === "needs_attention" ? "error" : "muted"}>{SAVE_LABEL[current.saveState]}</Text> : null}
           </CardTransition>
           {message ? <Text variant="error" accessibilityLiveRegion="polite">{message}</Text> : null}
 
-          <Keypad entry={entry} onKey={onKey} />
-          {view.changedFrom !== undefined || earlier ? (
+          {held ? <Text variant="muted">{held}</Text> : null}
+          {marked ? <Text variant="error" accessibilityLiveRegion="polite">{check}</Text> : <Keypad entry={entry} onKey={onKey} />}
+          {!marked && (view.changedFrom !== undefined || earlier) ? (
             <Text>
               {value !== null
                 ? `This saves ${entry} ${unit} to ${item.ingredientName}${value === 0 ? ": none here" : ""}.`
@@ -249,7 +292,7 @@ export default function AreaCount() {
                   : `Enter a count in ${unit} to save. Press 0 if none.`}
             </Text>
           ) : null}
-          <Button label={busy ? "Saving…" : "Save and next"} disabled={value === null || busy} onPress={() => void save()} />
+          <Button label={busy ? "Saving…" : "Save and next"} disabled={value === null || busy || marked} onPress={() => void save()} />
           <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
             <Button kind="quiet" label="Previous" disabled={index === 0} onPress={() => leave(() => goTo(items[index - 1]))} />
             <Button kind="quiet" label="Skip" onPress={() => leave(() => goTo(items[index + 1]))} />

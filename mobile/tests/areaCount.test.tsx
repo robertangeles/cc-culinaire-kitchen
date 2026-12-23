@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { barSheet, makeHarness } from "./harness";
+import { ApiError } from "../src/api/client";
 import { reduceMotion, routerMock, searchParams } from "../testing/mocks";
 
 vi.mock("../src/count/CountProvider", async () => {
@@ -255,7 +256,7 @@ describe("a sheet refresh while a count is typed", () => {
     expect(screen.getByText(progress)).toBeTruthy();
     expect(screen.getByLabelText("Gin, L, 42")).toBeTruthy();
     await act(async () => void fireEvent.click(saveButton()));
-    expect(enqueue.mock.calls).toEqual([[expect.objectContaining({ ingredientId: "i2", rawQty: 42, countedUnit: "L" })]]);
+    expect(enqueue.mock.calls).toEqual([[expect.objectContaining({ ingredientId: "i2", rawQty: 42, countedUnit: "L" }), expect.any(Function)]]);
   });
 
   it.each([
@@ -331,7 +332,7 @@ describe("a count never changes unit", () => {
     keys.forEach(key);
     expect(enqueue).not.toHaveBeenCalled();
     await act(async () => void fireEvent.click(saveButton()));
-    expect(enqueue.mock.calls).toEqual([[expect.objectContaining({ ingredientId: "i2", rawQty, countedUnit: "ml" })]]);
+    expect(enqueue.mock.calls).toEqual([[expect.objectContaining({ ingredientId: "i2", rawQty, countedUnit: "ml" }), expect.any(Function)]]);
   });
 
   it("reopens a saved 7 L filled on L, and read-only with a blank entry on ml", async () => {
@@ -353,7 +354,7 @@ describe("a count never changes unit", () => {
     type("1");
     await act(async () => void fireEvent.click(saveButton()));
     blankMl();
-    expect(enqueue.mock.calls).toEqual([[expect.objectContaining({ ingredientId: "i1" })]]);
+    expect(enqueue.mock.calls).toEqual([[expect.objectContaining({ ingredientId: "i1" }), expect.any(Function)]]);
   });
 
   it("never fills the entry from a count with an unknown unit", async () => {
@@ -406,7 +407,7 @@ describe("a count never changes unit", () => {
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     const real = outbox.enqueue;
-    vi.spyOn(outbox, "enqueue").mockImplementation(async (command) => (await held, real(command)));
+    vi.spyOn(outbox, "enqueue").mockImplementation(async (...args) => (await held, real(...args)));
     render(<AreaCount />);
     type("1");
     fireEvent.click(saveButton());
@@ -416,5 +417,222 @@ describe("a count never changes unit", () => {
     await atItem(2);
     expect(screen.getByLabelText("Gin, L, nothing typed")).toBeTruthy();
     expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+  });
+});
+
+describe("one Save per card", () => {
+  const fail = () => { throw new Error("disk full"); };
+  const typeDecimal = (whole: string, fraction: string) => {
+    type(whole);
+    key("Decimal point");
+    type(fraction);
+  };
+  async function holdWrites() {
+    const { AccessibilityInfo } = await import("react-native");
+    const announce = vi.spyOn(AccessibilityInfo, "announceForAccessibility").mockImplementation(() => {});
+    const h = await makeHarness();
+    const writes: Array<(error?: Error) => Promise<void>> = [];
+    const real = h.outbox.enqueue;
+    const enqueue = vi.spyOn(h.outbox, "enqueue").mockImplementation(async (...args) => {
+      await new Promise<void>((resolve, reject) => writes.push((error) => act(async () => (error ? reject(error) : resolve()))));
+      return real(...args);
+    });
+    const saveCount = vi.spyOn(h.counts, "saveCount");
+    render(<AreaCount />);
+    const tap = (times: number) =>
+      act(() => {
+        const button = saveButton(); // the one drawn before any tap, as a double tap would hit it
+        for (let i = 0; i < times; i++) fireEvent.click(button);
+      });
+    return { ...h, writes, enqueue, saveCount, tap, advances: () => announce.mock.calls.length };
+  }
+
+  it.each([1, 2])("%i tap(s): one save, one enqueue, one advance, and Gin keeps 2.5 L", async (taps) => {
+    const h = await holdWrites();
+    typeDecimal("6", "125");
+    await h.tap(taps);
+    expect(h.advances()).toBe(0);
+    await h.writes[0]();
+    await atItem(2);
+    typeDecimal("2", "5");
+    for (const release of h.writes.slice(1)) await release();
+    expect([h.saveCount.mock.calls.length, h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 1, 1]);
+    expect(screen.getByLabelText("Gin, L, 2.5")).toBeTruthy();
+    expect((await h.outbox.entriesFor("S1", "Bar")).map((e) => [e.command.ingredientId, e.command.rawQty])).toEqual([["i1", 6.125]]);
+  });
+
+  it("leaves Gin alone when the chef skips there before Shiraz settles", async () => {
+    const h = await holdWrites();
+    type("6");
+    await h.tap(1);
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation((_, __, buttons) => buttons![1].onPress!());
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    typeDecimal("2", "5");
+    await h.writes[0]();
+    expect(screen.getByLabelText("Gin, L, 2.5")).toBeTruthy();
+    expect(h.advances()).toBe(0);
+    expect(saveButton().getAttribute("aria-disabled")).not.toBe("true");
+    alert.mockRestore();
+  });
+
+  it("lets a fresh tap retry a failed write, and a later edit save again", async () => {
+    const h = await holdWrites();
+    h.api.activeSession.mockRejectedValue(new ApiError("network"));
+    await act(() => h.counts.refresh());
+    type("6");
+    await h.tap(2);
+    await h.writes[0](new Error("disk full"));
+    expect(screen.getByText("You're offline.")).toBeTruthy();
+    expect(screen.getByText("That count wasn't saved. Try again.")).toBeTruthy();
+    expect(screen.getByLabelText("Shiraz, kg, 6")).toBeTruthy();
+    expect([h.saveCount.mock.calls.length, h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 1, 0]);
+    expect(await h.outbox.entriesFor("S1", "Bar")).toEqual([]);
+    await h.tap(1);
+    await h.writes[1]();
+    await atItem(2);
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    key("Delete");
+    type("7");
+    await h.tap(1);
+    await h.writes[2](new Error("disk full"));
+    expect(screen.getByText("Saved earlier: 6 kg · Saved on this phone")).toBeTruthy();
+    await h.tap(1);
+    await h.writes[3]();
+    await atItem(2);
+    expect([h.saveCount.mock.calls.length, h.advances()]).toEqual([4, 2]);
+    expect((await h.outbox.entriesFor("S1", "Bar")).map((e) => e.command.rawQty)).toEqual([7]);
+  });
+
+  it("never offers a retry while the listener's reload is still pending", async () => {
+    const h = await holdWrites();
+    let release!: (pending: number) => void;
+    vi.spyOn(h.outbox, "otherAccountPending")
+      .mockReturnValueOnce(new Promise<number>((resolve) => (release = resolve)))
+      .mockRejectedValueOnce(new Error("read failed"));
+    type("6");
+    await h.tap(1);
+    await h.writes[0]();
+    await atItem(2);
+    await act(async () => release(0));
+    expect(screen.queryByText("That count wasn't saved. Try again.")).toBeNull();
+    expect([h.saveCount.mock.calls.length, h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 1, 1]);
+    key("Review");
+    expect(screen.getByRole("button", { name: "Shiraz: 6 kg · Saved on this phone" })).toBeTruthy();
+  });
+
+  it("keeps Save off, across Review and back, when nobody can tell whether the count saved", async () => {
+    const h = await holdWrites();
+    const write = h.rows.set.bind(h.rows);
+    const put = vi.spyOn(h.rows, "set").mockImplementationOnce((id, row) => {
+      write(id, row); // on the phone, though the app is told the write failed
+      throw new Error("disk full");
+    });
+    h.api.activeSession.mockRejectedValue(new ApiError("network"));
+    await act(() => h.counts.refresh());
+    type("6");
+    await h.tap(1);
+    await h.writes[0]();
+    const check = "Check the current count for Shiraz before you count it again.";
+    const held = () => {
+      expect(screen.getByText(check)).toBeTruthy();
+      expect(screen.getByText("Shiraz: 6 kg · Saved on this phone")).toBeTruthy(); // the row, apart from this attempt
+      expect(screen.getByText("You're offline.")).toBeTruthy();
+      expect(screen.getByLabelText("Shiraz, kg, nothing typed")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "6" })).toBeNull();
+      expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+    };
+    held();
+    key("Review"); // nothing asks to discard a number that may be saved
+    expect(screen.getByText("You're offline.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Shiraz:/ }));
+    held();
+    await h.tap(1);
+    expect([h.enqueue.mock.calls.length, put.mock.calls.length, h.rows.size, h.advances()]).toEqual([1, 1, 1, 0]);
+  });
+
+  const shiraz = { sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i1", ingredientName: "Shiraz", rawQty: 6, countedUnit: "kg" };
+
+  it("turns Save off on a reopened card when the earlier write comes back unconfirmed", async () => {
+    const h = await holdWrites();
+    vi.spyOn(h.rows, "set").mockImplementationOnce(fail);
+    type("6");
+    await h.tap(1);
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation((_, __, buttons) => buttons![1].onPress!());
+    key("Review");
+    fireEvent.click(screen.getByRole("button", { name: /^Shiraz:/ }));
+    type("7");
+    await h.writes[0]();
+    expect(screen.getByText("Check the current count for Shiraz before you count it again.")).toBeTruthy();
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+    alert.mockRestore();
+  });
+
+  it("opens Review without a discard prompt when a Save after a unit change is unconfirmed", async () => {
+    const h = await holdWrites();
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    key("Jump to Gin");
+    type("42");
+    h.api.countSheets.mockResolvedValue([{ ...barSheet, items: barSheet.items.map((i) => (i.ingredientId === "i2" ? { ...i, countUnit: "ml" } : i)) }]);
+    await act(() => h.counts.refresh());
+    type("7");
+    vi.spyOn(h.rows, "set").mockImplementationOnce(fail);
+    await h.tap(1);
+    await h.writes[0]();
+    key("Review");
+    expect(alert).not.toHaveBeenCalled();
+    expect(screen.getByText("Review Bar")).toBeTruthy();
+    alert.mockRestore();
+  });
+
+  it("counts an identical re-save as saved when a listener throws after the write", async () => {
+    const h = await holdWrites();
+    await h.outbox.enqueueCommand("count.saveLine", shiraz); // round the held enqueue
+    await h.counts.refresh();
+    h.outbox.subscribe(() => {
+      throw new Error("observer failed");
+    });
+    type("6"); // the same number again: the stored row does not change
+    await h.tap(1);
+    await h.writes.at(-1)!();
+    await atItem(2);
+    expect([h.enqueue.mock.calls.length, h.advances(), h.rows.size]).toEqual([1, 1, 1]);
+  });
+
+  async function overDiscarded() {
+    const h = await holdWrites();
+    await h.outbox.discard((await h.outbox.enqueueCommand("count.saveLine", shiraz))!.id);
+    await h.counts.refresh();
+    type("6");
+    return { ...h, put: vi.spyOn(h.rows, "set") };
+  }
+
+  it("never calls a failed write saved because an older row matches", async () => {
+    const h = await overDiscarded();
+    h.put.mockImplementationOnce(fail);
+    let finishRead = () => {};
+    vi.spyOn(h.outbox, "entriesFor").mockReturnValueOnce(new Promise((resolve) => (finishRead = () => resolve([...h.rows.values()] as never))));
+    await h.tap(1);
+    await h.writes.at(-1)!();
+    expect(screen.getByText("Check the current count for Shiraz before you count it again.")).toBeTruthy();
+    expect(screen.getByText("Checking the count for Shiraz.")).toBeTruthy();
+    await act(async () => finishRead());
+    expect(screen.queryByText(/Checking the count|Shiraz: 6 kg/)).toBeNull(); // a thrown-away row is no match
+    expect([h.enqueue.mock.calls.length, h.put.mock.calls.length, h.advances()]).toEqual([1, 1, 0]);
+  });
+
+  it("offers one fresh retry when the write never started", async () => {
+    const h = await overDiscarded();
+    await h.tap(2);
+    vi.spyOn(h.rows, "values").mockImplementationOnce(fail); // the queue's first read, before it writes
+    await h.writes.at(-1)!();
+    expect(screen.getByText("That count wasn't saved. Try again.")).toBeTruthy();
+    expect([h.enqueue.mock.calls.length, h.put.mock.calls.length, h.advances()]).toEqual([1, 0, 0]);
+    await h.tap(1);
+    await h.writes.at(-1)!();
+    await atItem(2);
+    expect([h.enqueue.mock.calls.length, h.put.mock.calls.length, h.advances()]).toEqual([2, 1, 1]);
   });
 });
