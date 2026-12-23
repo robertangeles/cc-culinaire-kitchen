@@ -414,9 +414,8 @@ describe("a count never changes unit", () => {
     api.activeSession.mockResolvedValue({ ...counts.getSnapshot().session!, sessionId: "S2" });
     await act(() => counts.refresh());
     await act(async () => release());
-    await atItem(2);
-    expect(screen.getByLabelText("Gin, L, nothing typed")).toBeTruthy();
-    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("A new stock take is open")).toBeTruthy();
+    expect(screen.queryByLabelText(/^Gin, L/)).toBeNull();
   });
 });
 
@@ -634,5 +633,122 @@ describe("one Save per card", () => {
     await h.writes.at(-1)!();
     await atItem(2);
     expect([h.enqueue.mock.calls.length, h.put.mock.calls.length, h.advances()]).toEqual([2, 1, 1]);
+  });
+});
+
+describe("a draft does not outlive its stock take or claim", () => {
+  async function ginDraft() {
+    const { AccessibilityInfo } = await import("react-native");
+    const announce = vi.spyOn(AccessibilityInfo, "announceForAccessibility").mockImplementation(() => {});
+    const h = await makeHarness();
+    const saveCount = vi.spyOn(h.counts, "saveCount");
+    // While `redraw.held`, the store moves on and the screen keeps its old render.
+    const redraw = { held: false };
+    const subscribe = h.counts.subscribe;
+    h.counts.subscribe = (listener) => subscribe(() => void (redraw.held || listener()));
+    const view = render(<AreaCount />);
+    key("Jump to Gin");
+    type("42");
+    const session = h.counts.getSnapshot().session!;
+    /** Downloads a changed stock take: a new session id, or new values on Bar's claim. */
+    const publish = (sessionId: string, bar: object = {}) => {
+      const categories = session.categories.map((c) => (c.categoryName === "Bar" ? { ...c, ...bar } : c));
+      h.api.activeSession.mockResolvedValue({ ...session, sessionId, categories });
+      return h.counts.refresh();
+    };
+    /** No old digits in the text, in any accessibility label or in anything spoken. */
+    const noDigits = () => {
+      const labels = [...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label"));
+      expect([document.body.textContent, ...labels, ...announce.mock.calls].join(" ")).not.toContain("42");
+    };
+    return { ...h, view, saveCount, announce, publish, noDigits, redraw };
+  }
+  const lostClaim = { claimedByUserId: null, categoryStatus: "NOT_STARTED" };
+
+  it.each([
+    ["a new session", "S2", {}, "A new stock take is open"],
+    ["a new claim", "S1", { claimRevision: 3 }, "Bar was started again"],
+    ["a lost claim", "S1", lostClaim, "You no longer hold Bar"],
+  ])("%s: a Save tap before the redraw writes nothing, and no old digits remain", async (_, id, bar, title) => {
+    const h = await ginDraft();
+    h.redraw.held = true;
+    await act(() => h.publish(id, bar));
+    expect(screen.getByLabelText("Gin, L, 42")).toBeTruthy(); // not redrawn yet
+    fireEvent.click(saveButton());
+    expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.getByText("The number you typed for Gin was not saved.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Save|Skip|Review|Previous/ })).toBeNull();
+    expect(screen.queryByLabelText("Number keypad")).toBeNull();
+    h.noDigits();
+    await act(() => h.publish("S1")); // the old scope coming back does not bring the card back
+    expect(screen.queryByRole("button", { name: /Save/ })).toBeNull();
+    expect([h.saveCount.mock.calls.length, h.rows.size]).toEqual([0, 0]);
+    key("Back to areas");
+    expect(routerMock.back).toHaveBeenCalled();
+    h.view.unmount();
+    render(<AreaCount />); // a fresh selection starts blank
+    expect(screen.getByLabelText("Shiraz, kg, nothing typed")).toBeTruthy();
+  });
+
+  it("queues one Save to the original scope when nothing changes", async () => {
+    const h = await ginDraft();
+    await act(async () => void fireEvent.click(saveButton()));
+    expect([...h.rows.values()].map((r) => r.command)).toEqual([expect.objectContaining({ sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i2", rawQty: 42, countedUnit: "L" })]);
+  });
+
+  it.each(["before", "after"])("says and moves nothing when a pending Save settles %s the recovery redraw", async (when) => {
+    const h = await ginDraft();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const real = h.outbox.enqueue;
+    vi.spyOn(h.outbox, "enqueue").mockImplementation(async (...args) => (await held, real(...args)));
+    fireEvent.click(saveButton());
+    const settle = async () => {
+      release();
+      await new Promise((done) => setTimeout(done));
+    };
+    h.redraw.held = when === "before";
+    await act(() => h.publish("S2"));
+    await act(settle);
+    expect(screen.getByText("A new stock take is open")).toBeTruthy();
+    expect(screen.getByText("Check the count for Gin before you rely on it.")).toBeTruthy();
+    expect(h.announce).not.toHaveBeenCalled();
+    expect([h.saveCount.mock.calls.length, h.rows.size]).toEqual([1, 1]);
+  });
+
+  it.each(["moving on", "a removed item"])("keeps the Discard for %s retired after the old claim comes back", async (from) => {
+    const h = await ginDraft();
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    if (from === "a removed item") {
+      h.api.countSheets.mockResolvedValue([{ ...barSheet, items: [barSheet.items[0]] }]);
+      await act(() => h.counts.refresh());
+      key("Discard 42 L and review Bar");
+    } else key("Previous");
+    const discard = (alert.mock.calls[0][2] as Array<{ onPress?: () => void }>)[1];
+    h.announce.mockClear(); // only speech after the scope changes must be free of the old digits
+    await act(() => h.publish("S1", { claimRevision: 3 }));
+    await act(() => h.publish("S1"));
+    await act(async () => discard.onPress!());
+    expect(screen.getByText("Bar was started again")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Save|Submit/ })).toBeNull();
+    expect([h.saveCount.mock.calls.length, h.rows.size]).toEqual([0, 0]);
+    expect(routerMock.back).not.toHaveBeenCalled();
+    h.noDigits();
+    alert.mockRestore();
+  });
+
+  it("does not run Discard from a prompt left open across a claim change", async () => {
+    const h = await ginDraft();
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    key("Previous");
+    const discard = (alert.mock.calls[0][2] as Array<{ onPress?: () => void }>)[1];
+    h.redraw.held = true;
+    await act(() => h.publish("S1", { claimRevision: 3 }));
+    await act(async () => discard.onPress!());
+    expect(screen.getByText("Bar was started again")).toBeTruthy();
+    h.noDigits();
+    alert.mockRestore();
   });
 });
