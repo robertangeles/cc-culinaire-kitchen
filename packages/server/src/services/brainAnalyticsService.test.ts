@@ -1,39 +1,45 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { config } from "dotenv";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { applyEnvPrefix } from "../utils/envShim.js";
+import { sql } from "drizzle-orm";
+import { db } from "../db/index.js";
+import { disposableTestDbUrl } from "../utils/disposableTestDb.js";
+import {
+  recordRecall,
+  snapshotCorpus,
+  getRecallStats,
+  getCorpusStats,
+} from "./brainAnalyticsService.js";
+import { reembedFailedMemories } from "./brainService.js";
 
-config({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../../.env") });
-applyEnvPrefix();
+// This suite writes fixtures and replaces today's corpus snapshot. It runs only against the
+// throwaway database, and `db` connects on first use, so a rejected target is never contacted.
+const testDbUrl = process.env.TENANT_IT === "1" ? disposableTestDbUrl(process.env) : null;
+if (testDbUrl) process.env.DATABASE_URL = testDbUrl;
 
-const { sql } = await import("drizzle-orm");
-const { db } = await import("../db/index.js");
-const { recordRecall, snapshotCorpus, getRecallStats, getCorpusStats } = await import(
-  "./brainAnalyticsService.js"
-);
-const { reembedFailedMemories } = await import("./brainService.js");
-
-const dbAvailable = await (async () => {
-  try {
-    await db.execute(sql`SELECT 1`);
-    return true;
-  } catch {
-    return false;
-  }
-})();
-if (!dbAvailable) {
-  console.warn("brainAnalyticsService.test.ts: no local database reachable — suite skipped");
-}
-
-describe.runIf(dbAvailable)("brainAnalyticsService (Phase 3 prep, real DB)", () => {
+describe.runIf(testDbUrl)("brainAnalyticsService (Phase 3 prep, real DB)", () => {
   let userId = 0;
   let orgId = 0;
   const userMemIds: string[] = [];
   const key = (p: string) => `AN-${p}-${randomUUID().slice(0, 8)}`.toUpperCase();
 
   beforeAll(async () => {
+    // db:push + db:seed leaves both dimensions empty, and the facts have foreign keys to them.
+    // Same values as scripts/addBrainAnalytics.ts. Tomorrow covers a run that crosses midnight.
+    await db.execute(sql`
+      INSERT INTO dim_scope (scope_key, scope_code, scope_label)
+      VALUES (1, 'user', 'Private'), (2, 'org', 'Shared')
+      ON CONFLICT (scope_key) DO NOTHING
+    `);
+    await db.execute(sql`
+      INSERT INTO dim_date
+        (date_key, full_date, year, quarter, month, day, day_of_week, week_of_year, is_weekend_ind)
+      SELECT to_char(d, 'YYYYMMDD')::int, d::date, extract(year from d), extract(quarter from d),
+        extract(month from d), extract(day from d), extract(dow from d), extract(week from d),
+        extract(dow from d) IN (0, 6)
+      FROM generate_series(current_date, current_date + 1, interval '1 day') AS d
+      ON CONFLICT (date_key) DO NOTHING
+    `);
+
     const [u] = (await db.execute(sql`
       INSERT INTO "user" (user_name, user_email)
       VALUES ('Analytics user', ${`an-${randomUUID()}@test.local`})

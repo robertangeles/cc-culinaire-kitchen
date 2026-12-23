@@ -64,6 +64,7 @@ vi.mock("expo-router/tabs", () => ({
 
 import AppTabs from "../app/(app)/_layout";
 import More from "../app/(app)/more";
+import { holdRow } from "../testing/held";
 
 // Every test but the build flag's own is of a build with the Bench on.
 beforeEach(() => {
@@ -305,4 +306,10 @@ describe("the inbox's unread count", () => {
     expect(screen.getByRole("button", { name: "Inbox, 120 unread" })).toBeTruthy();
     expect(screen.getByText("99+ unread")).toBeTruthy();
   });
+});
+
+it("a held More row draws the outline (#5321)", async () => {
+  mocks.user = person({ roles: ["Administrator"] });
+  render(<More />);
+  await holdRow(screen.getByRole("button", { name: "Move" }));
 });

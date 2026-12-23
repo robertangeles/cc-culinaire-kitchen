@@ -10,6 +10,7 @@ import { RosterContextProvider } from "../src/roster/RosterProvider";
 import type { RosterApi } from "../src/roster/rosterApi";
 import { createRosterStore } from "../src/roster/rosterStore";
 import { memoryCache, routerMock, searchParams, sessionState } from "../testing/mocks";
+import { css, holdRow } from "../testing/held";
 
 // The sealed copy and the lock are native; the stores here get `memoryCache` instead.
 vi.mock("../src/runtime/lockedCache", () => ({ lockedCache: {}, useAfterUnlock: () => {} }));
@@ -343,5 +344,28 @@ describe("tablet width", () => {
     searchParams.current = { id: "d1", shiftId: "s1" };
     const { container } = open(<Page />, { shifts: [shift()] });
     await vi.waitFor(() => expect([...container.querySelectorAll("div")].some((d) => getComputedStyle(d).maxWidth === "560px")).toBe(true));
+  });
+});
+
+describe("held rows and finished shifts (#5321)", () => {
+  it("a held link draws the outline", async () => {
+    open(<Roster />);
+    await holdRow(await screen.findByRole("button", { name: "My availability" }));
+  });
+
+  it("a shift that ended earlier this week is at full strength, held or not, and still opens", async () => {
+    open(<Roster />, { shifts: [shift({ startDatetime: "2026-11-23T22:00:00Z", endDatetime: "2026-11-24T06:00:00Z" })] });
+    await screen.findByText("This week");
+    const row = screen.getByRole("button", { name: "Tue 24 Nov, 9:00 am–5:00 pm, Chef de partie, Main Kitchen, Finished" });
+    expect(within(row).getByText("Finished")).toBeTruthy();
+    const solid = () => {
+      for (let el: HTMLElement | null = row; el; el = el.parentElement) expect(["", "1"]).toContain(css(el).opacity);
+      expect(["", "rgba(0, 0, 0, 0)", "transparent"]).toContain(css(row).backgroundColor);
+    };
+    solid();
+    await holdRow(row, solid);
+    routerMock.push.mockClear();
+    fireEvent.click(row);
+    expect(routerMock.push).toHaveBeenCalledWith({ pathname: "/shift", params: { shiftId: "s1" } });
   });
 });

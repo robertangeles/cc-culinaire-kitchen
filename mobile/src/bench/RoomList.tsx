@@ -1,4 +1,4 @@
-import { Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { RefreshControl, ScrollView, View } from "react-native";
 import { useState } from "react";
 import { useRouter } from "expo-router";
 import { useSession } from "../runtime/appContext";
@@ -9,7 +9,7 @@ import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Column } from "../ui/Column";
 import { ScreenHeader } from "../ui/ScreenHeader";
-import { Chip, Surface, rowDivider } from "../ui/Surface";
+import { Chip, PressRow, Surface, rowDivider } from "../ui/Surface";
 import { Text } from "../ui/Text";
 import { useColors } from "../ui/theme";
 import { sameRoom } from "./benchStore";
@@ -28,16 +28,17 @@ export function RoomList({ selected, onOpen }: { selected: Room | null; onOpen: 
   const row = (room: Room, index: number, label: string, children: React.ReactNode) => {
     const open = selected !== null && sameRoom(selected, room);
     return (
-      <Pressable
+      <PressRow
         key={JSON.stringify(room)}
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ selected: open }}
         onPress={() => onOpen(room)}
-        style={({ pressed }) => [{ minHeight: size.tap + 8, flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.lg, paddingVertical: space.md, backgroundColor: open || pressed ? c.surface : undefined }, rowDivider(index, c.border)]}
+        style={[{ minHeight: size.tap + 8, flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.lg, paddingVertical: space.md, backgroundColor: open ? c.bg : undefined }, rowDivider(index, c.border)]}
       >
+        {open ? <View testID="open-bar" style={{ position: "absolute", top: 0, bottom: 0, left: 0, width: 4, backgroundColor: c.accentText }} /> : null}
         {children}
-      </Pressable>
+      </PressRow>
     );
   };
 
@@ -99,16 +100,16 @@ export function RoomList({ selected, onOpen }: { selected: Room | null; onOpen: 
             </View>
             <Surface>
               {[["Blocked people", "/bench-blocked"], ...(moderator ? [["Reports to review", "/bench-reports"]] : [])].map(([label, pathname], index) => (
-                <Pressable
+                <PressRow
                   key={pathname}
                   accessibilityRole="button"
                   accessibilityLabel={label}
                   onPress={() => router.push(pathname)}
-                  style={({ pressed }) => [{ minHeight: size.tap + 8, flexDirection: "row", alignItems: "center", paddingHorizontal: space.lg, backgroundColor: pressed ? c.surface : undefined }, rowDivider(index, c.border)]}
+                  style={[{ minHeight: size.tap + 8, flexDirection: "row", alignItems: "center", paddingHorizontal: space.lg, paddingVertical: space.xs }, rowDivider(index, c.border)]}
                 >
                   <Text variant="heading" style={{ flex: 1 }}>{label}</Text>
                   <Text style={{ color: c.accentText, fontSize: 22 }}>›</Text>
-                </Pressable>
+                </PressRow>
               ))}
             </Surface>
           </>

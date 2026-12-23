@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Pressable, RefreshControl, ScrollView } from "react-native";
+import { RefreshControl, ScrollView } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useSession } from "../../../src/runtime/appContext";
@@ -12,7 +12,7 @@ import { Button } from "../../../src/ui/Button";
 import { ChoiceChips } from "../../../src/ui/ChoiceChips";
 import { Column } from "../../../src/ui/Column";
 import { ScreenHeader } from "../../../src/ui/ScreenHeader";
-import { Chip, Surface, rowDivider } from "../../../src/ui/Surface";
+import { Chip, PressRow, Surface, rowDivider } from "../../../src/ui/Surface";
 import { Text } from "../../../src/ui/Text";
 import { fontFamily, size, space } from "../../../src/theme";
 import { useColors } from "../../../src/ui/theme";
@@ -71,17 +71,17 @@ export default function Orders() {
           {links.length > 0 ? (
             <Surface>
               {links.map((l, i) => (
-                <Pressable
+                <PressRow
                   key={l.href}
                   accessibilityRole="button"
                   accessibilityLabel={l.badge ? `${l.label}, ${l.badge} ${l.says}` : l.label}
                   onPress={() => router.push(l.href)}
-                  style={({ pressed }) => [{ minHeight: size.tap, flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.lg, backgroundColor: pressed ? c.surface : undefined }, rowDivider(i, c.border)]}
+                  style={[{ minHeight: size.tap, flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.lg, paddingVertical: space.xs }, rowDivider(i, c.border)]}
                 >
                   <Text style={{ flex: 1, fontFamily: fontFamily.uiStrong }}>{l.label}</Text>
                   {l.badge ? <Chip label={`${l.badge} ${l.says}`} /> : null}
                   <Text style={{ color: c.accentText, fontSize: 22 }}>›</Text>
-                </Pressable>
+                </PressRow>
               ))}
             </Surface>
           ) : null}

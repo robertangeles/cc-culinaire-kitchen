@@ -16,7 +16,7 @@ import { ChoiceChips } from "../ui/ChoiceChips";
 import { Column } from "../ui/Column";
 import { IngredientPicker } from "../ui/IngredientPicker";
 import { ScreenHeader } from "../ui/ScreenHeader";
-import { Surface, rowDivider } from "../ui/Surface";
+import { PressRow, Surface, rowDivider } from "../ui/Surface";
 import { Text } from "../ui/Text";
 import { TextField } from "../ui/TextField";
 import { fontFamily, size, space } from "../theme";
@@ -61,7 +61,7 @@ function SupplierChoice({ suppliers, chosen, onChoose }: { suppliers: SupplierOp
       {shown.length > 0 ? (
         <Surface>
           {shown.map((s, i) => (
-            <Pressable
+            <PressRow
               key={s.supplierId}
               accessibilityRole="button"
               accessibilityLabel={`Order from ${s.supplierName}`}
@@ -70,10 +70,10 @@ function SupplierChoice({ suppliers, chosen, onChoose }: { suppliers: SupplierOp
                 setQuery("");
                 onChoose(s);
               }}
-              style={({ pressed }) => [{ minHeight: size.tap, justifyContent: "center", paddingHorizontal: space.lg, paddingVertical: space.sm, backgroundColor: pressed ? c.surface : undefined }, rowDivider(i, c.border)]}
+              style={[{ minHeight: size.tap, justifyContent: "center", paddingHorizontal: space.lg, paddingVertical: space.sm }, rowDivider(i, c.border)]}
             >
               <Text variant="heading">{s.supplierName}</Text>
-            </Pressable>
+            </PressRow>
           ))}
         </Surface>
       ) : searched && query.trim() ? (
@@ -173,17 +173,17 @@ export function OrderForm({ store, title, editing }: { store: DraftStore; title:
                     <Text variant="label">Start from a guide</Text>
                     <Surface>
                       {snap.guides.map((g, i) => (
-                        <Pressable
+                        <PressRow
                           key={g.orderGuideId}
                           accessibilityRole="button"
                           accessibilityLabel={`Use the guide ${g.name}, ${itemCount(g.itemCount)}`}
                           aria-selected={g.orderGuideId === draft.guideId}
                           onPress={() => applyGuide(g)}
-                          style={({ pressed }) => [{ minHeight: size.tap + 8, justifyContent: "center", paddingHorizontal: space.lg, paddingVertical: space.sm, gap: space.xs, backgroundColor: pressed ? c.surface : undefined }, rowDivider(i, c.border)]}
+                          style={[{ minHeight: size.tap + 8, justifyContent: "center", paddingHorizontal: space.lg, paddingVertical: space.sm, gap: space.xs }, rowDivider(i, c.border)]}
                         >
                           <Text variant="heading" style={g.orderGuideId === draft.guideId ? { color: c.accentText } : undefined}>{g.name}</Text>
                           <Text variant="meta">{[g.supplierName, itemCount(g.itemCount), g.orderGuideId === draft.guideId ? "in use" : null].filter(Boolean).join(" · ")}</Text>
-                        </Pressable>
+                        </PressRow>
                       ))}
                     </Surface>
                   </View>

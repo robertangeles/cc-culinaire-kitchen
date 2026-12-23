@@ -9,6 +9,8 @@ import type { LiveSocket } from "../src/bench/benchLive";
 import { BenchProvider } from "../src/bench/BenchProvider";
 import { DM_REFUSED } from "../src/bench/benchStore";
 import { routerMock, searchParams, sessionState } from "../testing/mocks";
+import { css, holdRow, rgb } from "../testing/held";
+import { palettes } from "../src/theme";
 
 vi.mock("../src/runtime/appContext", async () => {
   const { sessionState } = await import("../testing/mocks");
@@ -502,3 +504,44 @@ describe("blocked people and reports", () => {
   });
 });
 
+
+describe("held and open rooms (#5321)", () => {
+  const byName = (name: string) => screen.getByRole("button", { name });
+  const bars = () => screen.queryAllByTestId("open-bar");
+  /** react-native-web drops `accessibilityState`, so read what the row was given from React's own tree. */
+  type Fiber = { memoizedProps?: { accessibilityState?: { selected?: boolean } }; return: Fiber };
+  const selected = (el: HTMLElement) => {
+    let fiber = (el as unknown as Record<string, Fiber>)[Object.keys(el).find((k) => k.startsWith("__reactFiber"))!];
+    while (!fiber.memoizedProps?.accessibilityState) fiber = fiber.return;
+    return fiber.memoizedProps.accessibilityState.selected;
+  };
+
+  it("held rooms and links draw the outline; a DM with no photo keeps its initial's look; nothing selected has no bar", async () => {
+    await show(<Bench />);
+    expect(bars()).toEqual([]);
+    const dm = byName("Cy");
+    const avatar = screen.getByLabelText("No profile picture");
+    const look = () => [avatar, ...avatar.querySelectorAll("*")].map((el) => [css(el).backgroundColor, css(el).color]);
+    const idle = look();
+    expect(avatar.textContent).toBe("C");
+    await holdRow(dm, () => expect(look()).toEqual(idle));
+    await holdRow(byName("Main Kitchen"));
+    await holdRow(byName("Blocked people"));
+  });
+
+  it("the open room alone has the bar, the page fill and selected, held or not", async () => {
+    wide(true);
+    await show(<Bench />);
+    press("Main Kitchen");
+    await waitFor(() => expect(bars()).toHaveLength(1));
+    const openRoom = byName("Main Kitchen");
+    const marked = () => {
+      expect(openRoom.contains(bars()[0])).toBe(true);
+      expect([css(bars()[0]).width, css(bars()[0]).backgroundColor, css(openRoom).backgroundColor]).toEqual(["4px", rgb(palettes.light.accentText), rgb(palettes.light.bg)]);
+      expect([selected(openRoom), selected(byName("Everyone"))]).toEqual([true, false]);
+    };
+    marked();
+    await holdRow(openRoom, marked);
+    await holdRow(byName("Everyone"), () => expect(bars()).toHaveLength(1));
+  });
+});
