@@ -660,7 +660,7 @@ describe("a draft does not outlive its stock take or claim", () => {
   async function ginDraft() {
     const { AccessibilityInfo } = await import("react-native");
     const announce = vi.spyOn(AccessibilityInfo, "announceForAccessibility").mockImplementation(() => {});
-    const h = await makeHarness();
+    const h = await makeHarness({ getUserId: () => signIn.getSnapshot().state.user.userId });
     const saveCount = vi.spyOn(h.counts, "saveCount");
     // While `redraw.held`, the store moves on and the screen keeps its old render.
     const redraw = { held: false };
@@ -713,7 +713,7 @@ describe("a draft does not outlive its stock take or claim", () => {
   it("queues one Save to the original scope when nothing changes", async () => {
     const h = await ginDraft();
     await act(async () => void fireEvent.click(saveButton()));
-    expect([...h.rows.values()].map((r) => r.command)).toEqual([expect.objectContaining({ sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i2", rawQty: 42, countedUnit: "L" })]);
+    expect([...h.rows.values()]).toEqual([expect.objectContaining({ userId: 1, command: expect.objectContaining({ sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i2", rawQty: 42, countedUnit: "L" }) })]);
   });
 
   it.each(["before", "after"])("says and moves nothing when a pending Save settles %s the recovery redraw", async (when) => {
@@ -795,6 +795,30 @@ describe("a draft does not outlive its stock take or claim", () => {
     expect([h.saveCount.mock.calls.length, h.rows.size]).toEqual([0, 0]);
   });
 
+  /** Counts reads of the card before Gin. Recovery hides a move, so this is how a test sees one. */
+  function watchPrevious(h: Awaited<ReturnType<typeof watched>>) {
+    let reads = 0;
+    const previous = h.counts.getSnapshot().sheets.find((s) => s.categoryName === "Bar")!.items[0];
+    Object.defineProperty(previous, "ingredientId", { enumerable: true, get: () => (reads++, "i1") });
+    return () => reads;
+  }
+
+  it("control: with the same account and location, Discard reads the previous card and moves to it", async () => {
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    const h = await watched();
+    key("Previous");
+    const reads = watchPrevious(h);
+    let moved = 0;
+    act(() => {
+      (alert.mock.calls[0][2] as Array<{ onPress?: () => void }>)[1].onPress!();
+      moved = reads(); // before the redraw, which reads the sheet too
+    });
+    expect(moved).toBeGreaterThan(0);
+    expect(screen.getByText("Bar · item 1 of 2")).toBeTruthy();
+    alert.mockRestore();
+  });
+
   it.each([["account", 2, "L1"], ["location", 1, "L2"]] as const)("%s changed and not yet redrawn: old Save and Discard do nothing", async (_, user, location) => {
     const { Alert } = await import("react-native");
     const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -805,8 +829,15 @@ describe("a draft does not outlive its stock take or claim", () => {
       signIn.set(user, location, true);
       expect(screen.getByLabelText("Gin, L, 42")).toBeTruthy(); // not redrawn yet
       h.frames.length = 0;
-      if (stale === "save") fireEvent.click(saveButton());
-      else await act(async () => (alert.mock.calls[0][2] as Array<{ onPress?: () => void }>)[1].onPress!());
+      const reads = watchPrevious(h);
+      let moved = 0;
+      act(() => {
+        if (stale === "save") fireEvent.click(saveButton());
+        else (alert.mock.calls[0][2] as Array<{ onPress?: () => void }>)[1].onPress!();
+        moved = reads(); // before the redraw, which reads the sheet too
+      });
+      // Discard never reads the card it would move to. Save reads it while finding its own item.
+      if (stale === "discard") expect(moved).toBe(0);
       h.retired();
       expect([h.saveCount.mock.calls.length, h.rows.size, routerMock.back.mock.calls.length]).toEqual([0, 0, 0]);
       cleanup();
@@ -814,18 +845,25 @@ describe("a draft does not outlive its stock take or claim", () => {
     alert.mockRestore();
   });
 
-  it.each([["account", 2, "L1"], ["location", 1, "L2"]] as const)("%s changed during a Save: it settles without speech or a next card", async (_, user, location) => {
+  it.each([["account", 2, "L1"], ["location", 1, "L2"]] as const)("%s changed while a Save waits in the queue: it stays with account 1, without speech or a next card", async (_, user, location) => {
     const h = await watched();
+    // Account 2 already has its own count of this item.
+    const command = { sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i2", ingredientName: "Gin", rawQty: 7, countedUnit: "L" };
+    const theirs = { id: "theirs", userId: 2, type: "count.saveLine", version: 1, status: "SAVED_LOCAL" as const, command, attempts: 0, serverFailures: 0, nextAttemptAt: 0, createdAt: 1, updatedAt: 1 };
+    h.rows.set(theirs.id, theirs);
+    // An earlier queue job holds the lock: the Save is accepted and its write has not started.
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
-    const real = h.outbox.enqueue;
-    vi.spyOn(h.outbox, "enqueue").mockImplementation(async (...args) => (await held, real(...args)));
+    vi.spyOn(h.store, "list").mockImplementationOnce(async () => (await held, []));
+    void h.outbox.discard("none");
     fireEvent.click(saveButton());
     signIn.set(user, location, true);
     h.frames.length = 0;
     await act(async () => (release(), new Promise((done) => setTimeout(done))));
     h.retired();
-    expect([h.saveCount.mock.calls.length, h.rows.size, h.announce.mock.calls.length]).toEqual([1, 1, 0]);
+    expect(h.rows.get("theirs")).toEqual(theirs);
+    expect([...h.rows.values()].filter((r) => r.id !== "theirs")).toEqual([expect.objectContaining({ userId: 1, command: { ...command, rawQty: 42 } })]);
+    expect([h.saveCount.mock.calls.length, h.announce.mock.calls.length]).toEqual([1, 0]);
   });
 
   it.each(["before", "during"])("retires the review list too when the account changes %s a Submit", async (when) => {

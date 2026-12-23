@@ -18,7 +18,7 @@ export const barSheet: AreaSheet = {
   ],
 };
 
-export async function makeHarness(over: { api?: Partial<Record<keyof CountApi, ReturnType<typeof vi.fn>>>; session?: Partial<ActiveSession>; sendFails?: Error } = {}) {
+export async function makeHarness(over: { api?: Partial<Record<keyof CountApi, ReturnType<typeof vi.fn>>>; session?: Partial<ActiveSession>; sendFails?: Error; getUserId?: () => number } = {}) {
   const session: ActiveSession = { sessionId: "S1", sessionStatus: "OPEN", countMode: "AREA", locationName: "Main", categories: [cat("Bar"), cat("Kitchen", { categoryStatus: "NOT_STARTED", claimedByUserId: null, claimedByUserName: null, claimRevision: 0 })], ...over.session };
   const api = {
     activeSession: vi.fn(async () => session),
@@ -34,10 +34,10 @@ export async function makeHarness(over: { api?: Partial<Record<keyof CountApi, R
   const store: OutboxStore = { list: async () => [...rows.values()].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)), put: async (e) => void rows.set(e.id, { ...e }), remove: async (ids) => ids.forEach((i) => rows.delete(i)) };
   let n = 0;
   const send = vi.fn(async () => { if (over.sendFails) throw over.sendFails; });
-  const outbox = createOutbox({ store, send, now: () => 1000 + n, newId: () => `e${String(++n).padStart(3, "0")}`, getUserId: () => 1 });
+  const outbox = createOutbox({ store, send, now: () => 1000 + n, newId: () => `e${String(++n).padStart(3, "0")}`, getUserId: over.getUserId ?? (() => 1) });
   const counts = createCountStore({ api: api as unknown as CountApi, kv, outbox, getUserId: () => 1, locationId: "L1", kick: () => {} });
   await counts.refresh();
   harness.store = counts;
   harness.outbox = outbox;
-  return { counts, outbox, api, send, rows };
+  return { counts, outbox, api, send, rows, store };
 }
