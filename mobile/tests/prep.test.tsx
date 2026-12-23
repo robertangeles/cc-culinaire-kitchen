@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within, cleanup } from "@testing-library/react";
 import { Alert } from "react-native";
 import { useSyncExternalStore } from "react";
 import { NOW, makePrepHarness, prepHarness, taskRow, todayOf } from "./prepHarness";
 import { ApiError } from "../src/api/client";
 import { routerMock, searchParams, sessionState } from "../testing/mocks";
+import { css, rgb } from "../testing/held";
+import { palettes } from "../src/theme";
+import { optionAPalettes } from "../src/themeOptionA";
+import { themeChoice } from "../src/runtime/themeChoice";
 
 vi.mock("../src/prep/PrepProvider", async () => {
   const { prepHarness } = await import("./prepHarness");
@@ -272,5 +276,85 @@ describe("tablet width", () => {
     const column = screen.getByRole("heading", { name: "Plan today's prep" }).parentElement as HTMLElement;
     expect(widthOf(column)).toBe(560);
     expect(getComputedStyle(column).alignSelf).toBe("center");
+  });
+});
+
+describe("done and skipped rows stay readable (no row dimming)", () => {
+  const channels = (colour: string) => colour.match(/[\d.]+/g)!.map(Number);
+  const luminance = (rgbs: number[]) => {
+    const [r, g, b] = rgbs.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  /** The text's contrast on the nearest painted fill, with every ancestor's opacity applied over the card. */
+  function contrastOf(el: HTMLElement, card: number[], fill?: string) {
+    let opacity = 1;
+    let under: number[] | undefined = fill ? channels(rgb(fill)) : undefined;
+    for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+      const style = css(node);
+      opacity *= Number(style.opacity || 1);
+      const [r, g, b, a = 1] = channels(style.backgroundColor || "rgba(0, 0, 0, 0)");
+      if (!under && a > 0) under = [r, g, b];
+    }
+    const mix = (top: number[]) => top.map((v, i) => v * opacity + card[i] * (1 - opacity));
+    const [hi, lo] = [luminance(mix(channels(css(el).color))), luminance(mix(under!))].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  const names = ["Pending", "Done", "Skipped one", "Done waiting", "Skip waiting", "Done refused", "Skip refused"];
+  const seven = names.map((ingredientName, i) => taskRow({ prepTaskId: `r${i}`, ingredientName, ...(i === 1 ? { status: "completed", completedBy: 7 } : i === 2 ? { status: "skipped" } : {}) }));
+  const box = (name: string) => screen.getByRole("checkbox", { name: new RegExp(`^${name},`) });
+  const row = (name: string) => box(name).parentElement as HTMLElement;
+
+  it.each([["current", palettes], ["optionA", optionAPalettes]] as const)("seven states, %s palette: every label is at least 4.5:1, cues and in-place actions stay", async (variant, set) => {
+    await themeChoice.set(variant).catch(() => {}); // The choice applies at once; there is no device store under jsdom.
+    const c = set.light;
+    const send = vi.fn(async () => { throw new ApiError("conflict", "This prep session has ended", 409, undefined, "PREP_SESSION_ENDED"); });
+    const t = await makePrepHarness({ today: todayOf(seven), send });
+    render(<Prep />);
+    fireEvent.click(box("Done refused"));
+    press("Skip Skip refused");
+    await waitFor(async () => expect(await t.outbox.open(["prep.tick"])).toHaveLength(2));
+    await t.outbox.drain();
+    await waitFor(() => expect(screen.getAllByText(/This prep session has ended/)).toHaveLength(2));
+    fireEvent.click(box("Done waiting"));
+    press("Skip Skip waiting");
+    await waitFor(() => expect(screen.getAllByText("Waiting to send")).toHaveLength(2));
+
+    for (const name of names) {
+      const texts = [...row(name).querySelectorAll<HTMLElement>("*")].filter((el) => el.childElementCount === 0 && el.textContent && el.textContent !== "✓"); // The tick is a state mark: 3:1, below.
+      for (const el of texts) {
+        // The gradient is faked as a plain view, so a button label is measured against both ends.
+        const onButton = css(el).color === rgb(c.buttonText);
+        for (const fill of onButton ? [c.buttonFrom, c.buttonTo] : [undefined]) {
+          expect(contrastOf(el, channels(rgb(c.surface)), fill), `${name}: ${el.textContent}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+
+    for (const name of ["Done", "Done waiting", "Done refused"]) {
+      expect(box(name).getAttribute("aria-checked")).toBe("true");
+      expect(css(within(row(name)).getByText(name)).textDecoration).toBe("line-through");
+      const tick = within(row(name)).getByText("✓");
+      expect(css(tick.parentElement!).backgroundColor).toBe(rgb(c.success));
+      expect(contrastOf(tick, channels(rgb(c.surface)))).toBeGreaterThanOrEqual(3);
+      expect(within(row(name)).getByText(/^Done by /)).toBeTruthy();
+    }
+    for (const name of ["Skipped one", "Skip waiting", "Skip refused"]) {
+      expect(box(name).getAttribute("aria-disabled")).toBe("true");
+      expect(within(row(name)).getByText("Skipped")).toBeTruthy();
+    }
+
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    fireEvent.click(within(row("Done refused")).getByRole("button", { name: "Discard" }));
+    expect(alert).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(row("Skip refused")).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(within(row("Skip refused")).queryByRole("button", { name: "Try again" })).toBeNull());
+    fireEvent.click(box("Done"));
+    await waitFor(() => expect(box("Done").getAttribute("aria-checked")).toBe("false"));
+    press("Undo skip Skipped one");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Skip Skipped one" })).toBeTruthy());
+    expect(screen.getAllByRole("checkbox").map((el) => el.getAttribute("aria-label")!.split(",")[0])).toEqual(names);
+    expect(routerMock.push).not.toHaveBeenCalled();
+    await themeChoice.set("current").catch(() => {});
   });
 });
