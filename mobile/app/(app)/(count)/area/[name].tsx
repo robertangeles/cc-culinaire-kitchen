@@ -111,7 +111,7 @@ export default function AreaCount() {
   const unknown = useRef(new Map<string, string | null>()); // each value is its status line
   const [, setReads] = useState(0);
   // Uncertain Saves whose outbox read has not landed while this editor was in view. Each return reads again.
-  const reads = useRef(new Map<string, { name: string; match: () => Promise<Answer | undefined> }>());
+  const reads = useRef(new Map<string, { name: string; scope: string; match: () => Promise<Answer | undefined> }>());
   const away = useRef(new Set<string>()); // marks set out of view: focus moves to their lines, so no live region
   const readEnded = useRef("");
   const lines = useRef<ComponentRef<typeof View>>(null);
@@ -198,16 +198,26 @@ export default function AreaCount() {
   const read = (key: string) => {
     const asked = reads.current.get(key);
     if (!asked) return;
+    // The Save's own stock take and claim, whichever view is on screen: once either goes, its read is dropped.
+    const lapsed = () => otherScope() || scopeNow() !== asked.scope;
+    const drop = () => {
+      reads.current.delete(key);
+      unknown.current.set(key, null);
+    };
+    if (lapsed()) return drop();
     const mine = { ...asked };
     reads.current.set(key, mine);
     void mine.match().catch(() => undefined).then((found) => {
       if (reads.current.get(key) !== mine) return; // a later return has asked again
-      const owner = ownerState();
-      if (owner === "inactive") return; // dropped: the next return reads again
-      reads.current.delete(key);
-      if (owner === "own") {
-        unknown.current.set(key, found ? `${mine.name}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null);
-        readEnded.current = key;
+      if (lapsed()) drop();
+      else {
+        const owner = ownerState();
+        if (owner === "inactive") return; // dropped: the next return reads again
+        reads.current.delete(key);
+        if (owner === "own") {
+          unknown.current.set(key, found ? `${mine.name}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null);
+          readEnded.current = key;
+        }
       }
       setReads((n) => n + 1);
     });
@@ -215,8 +225,9 @@ export default function AreaCount() {
   useEffect(() => {
     const key = readEnded.current;
     readEnded.current = "";
-    if (away.current.has(key) && view.mode === "count" && key === markKey(view.item.ingredientId) && Platform.OS !== "web" && lines.current) {
-      AccessibilityInfo.sendAccessibilityEvent(lines.current, "focus");
+    if (away.current.has(key) && view.mode === "count" && key === markKey(view.item.ingredientId) && lines.current) {
+      if (Platform.OS === "web") lines.current.focus();
+      else AccessibilityInfo.sendAccessibilityEvent(lines.current, "focus");
     }
   });
   const onReturn = useRef(() => {});
@@ -395,7 +406,7 @@ export default function AreaCount() {
     const after = ownerState();
     if (failure instanceof SaveUnknownError && after !== "changed") {
       unknown.current.set(key, `Checking the count for ${item.ingredientName}.`);
-      reads.current.set(key, { name: item.ingredientName, match: failure.match });
+      reads.current.set(key, { name: item.ingredientName, scope: view.scope, match: failure.match });
       if (after === "own") read(key);
       else away.current.add(key); // read when the chef is back
     } else if (after === "inactive" && failure) unknown.current.set(key, null); // nothing was written

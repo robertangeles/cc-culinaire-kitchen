@@ -1073,6 +1073,80 @@ describe("a callback reads who owns the card when it runs, before any redraw", (
     expect(check.getAttribute("aria-live")).not.toBe("polite");
   });
 
+  it("on web, moves focus to the group once when the return read ends, with no announcement", async () => {
+    const h = await rejectOutOfView(true);
+    await h.back();
+    const check = screen.getByText(instruction);
+    expect(document.activeElement).toBe(check.parentElement);
+    expect(check.getAttribute("aria-live")).not.toBe("polite");
+    (document.activeElement as HTMLElement).blur();
+    await h.back(); // nothing left to read, so focus is not taken again
+    expect(document.activeElement).toBe(document.body);
+    expect(h.announce).not.toHaveBeenCalled();
+  });
+
+  /** A return read held open, then the Review list opened over it. */
+  async function heldThenReview() {
+    const h = await rejectOutOfView(true);
+    let finish = () => {};
+    h.lookup.mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve([...h.rows.values()] as never))));
+    await h.back();
+    await act(async () => void fireEvent.click(screen.getByText("Review")));
+    return { ...h, finish: () => act(async () => finish()) };
+  }
+
+  /** Changes the stock take or Shiraz's claim, and returns the way back. */
+  async function rescope(h: Awaited<ReturnType<typeof heldThenReview>>, what: "stock take" | "claim") {
+    const before = h.counts.getSnapshot().session!;
+    const load = (sessionId: string, claimRevision: number) => {
+      h.api.activeSession.mockResolvedValue({ ...before, sessionId, categories: [{ categoryName: "Bar", categoryStatus: "IN_PROGRESS", claimedByUserId: 1, claimRevision }] } as never);
+      return act(() => h.counts.refresh());
+    };
+    await (what === "claim" ? load(before.sessionId, 3) : load("S2", 2));
+    return () => load(before.sessionId, 2);
+  }
+
+  /** The card again under the Save's scope. */
+  const openShiraz = () => act(async () => void fireEvent.click(screen.getByRole("button", { name: /^Shiraz/ })));
+  const instructionAlone = () => {
+    expect(screen.getByText(instruction)).toBeTruthy();
+    expect(screen.queryByText(/Checking the count|Shiraz: 6 kg · /)).toBeNull();
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+  };
+
+  it.each(["stock take", "claim"] as const)("in Review, a changed %s stops a pending read before it starts", async (what) => {
+    const h = await heldThenReview();
+    blur();
+    await h.finish(); // lands out of view, so it stays pending
+    const restore = await rescope(h, what);
+    const reads = h.lookup.mock.calls.length; // the refreshes above read the outbox too
+    await h.back();
+    expect(h.lookup).toHaveBeenCalledTimes(reads);
+    await restore();
+    await openShiraz();
+    instructionAlone();
+  });
+
+  it.each(["stock take", "claim"] as const)("in Review, a changed %s drops the result of a held read", async (what) => {
+    const h = await heldThenReview();
+    const restore = await rescope(h, what);
+    await h.finish();
+    await restore();
+    await openShiraz();
+    instructionAlone();
+  });
+
+  it("in Review under the same scope, a return reads again, writes nothing and keeps the row", async () => {
+    const h = await heldThenReview();
+    blur();
+    await h.finish();
+    const enqueue = vi.spyOn(h.outbox, "enqueue");
+    await h.back();
+    expect([h.lookup.mock.calls.length, enqueue.mock.calls.length, h.saveCount.mock.calls.length]).toEqual([2, 0, 1]);
+    await openShiraz();
+    expect(screen.getByText("Shiraz: 6 kg · Saved on this phone")).toBeTruthy();
+  });
+
   it("drops a read that lands after a second departure and never applies it", async () => {
     const h = await rejectOutOfView(true);
     const finish: Array<(rows: never) => void> = [];
