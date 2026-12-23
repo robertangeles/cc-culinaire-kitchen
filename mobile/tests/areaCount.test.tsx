@@ -418,3 +418,94 @@ describe("a count never changes unit", () => {
     expect(saveButton().getAttribute("aria-disabled")).toBe("true");
   });
 });
+
+describe("one Save per card", () => {
+  const typeDecimal = (whole: string, fraction: string) => {
+    type(whole);
+    key("Decimal point");
+    type(fraction);
+  };
+  /** Hold every write until released, so taps and late completions can be ordered. */
+  async function holdWrites() {
+    const { AccessibilityInfo } = await import("react-native");
+    const announce = vi.spyOn(AccessibilityInfo, "announceForAccessibility").mockImplementation(() => {});
+    const h = await makeHarness();
+    const writes: Array<(error?: Error) => Promise<void>> = [];
+    const real = h.outbox.enqueue;
+    const enqueue = vi.spyOn(h.outbox, "enqueue").mockImplementation(async (command) => {
+      await new Promise<void>((resolve, reject) => writes.push((error) => act(async () => (error ? reject(error) : resolve()))));
+      return real(command);
+    });
+    const saveCount = vi.spyOn(h.counts, "saveCount");
+    render(<AreaCount />);
+    const tap = (times: number) =>
+      act(() => {
+        const button = saveButton(); // the one drawn before any tap, as a double tap would hit it
+        for (let i = 0; i < times; i++) fireEvent.click(button);
+      });
+    return { ...h, writes, enqueue, saveCount, tap, advances: () => announce.mock.calls.length };
+  }
+
+  it.each([1, 2])("%i tap(s): one save, one enqueue, one advance, and Gin keeps 2.5 L", async (taps) => {
+    const h = await holdWrites();
+    typeDecimal("6", "125");
+    await h.tap(taps);
+    expect(h.advances()).toBe(0);
+    await h.writes[0]();
+    await atItem(2);
+    typeDecimal("2", "5");
+    for (const release of h.writes.slice(1)) await release();
+    expect([h.saveCount.mock.calls.length, h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 1, 1]);
+    expect(screen.getByLabelText("Gin, L, 2.5")).toBeTruthy();
+    expect((await h.outbox.entriesFor("S1", "Bar")).map((e) => [e.command.ingredientId, e.command.rawQty])).toEqual([["i1", 6.125]]);
+  });
+
+  it("leaves Gin alone when the chef skips there before Shiraz settles", async () => {
+    const h = await holdWrites();
+    type("6");
+    await h.tap(1);
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation((_, __, buttons) => buttons![1].onPress!());
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    typeDecimal("2", "5");
+    await h.writes[0]();
+    expect(screen.getByLabelText("Gin, L, 2.5")).toBeTruthy();
+    expect(h.advances()).toBe(0);
+    expect(saveButton().getAttribute("aria-disabled")).not.toBe("true");
+    alert.mockRestore();
+  });
+
+  it("lets a fresh tap retry a failed write, and a later edit save again", async () => {
+    const h = await holdWrites();
+    type("6");
+    await h.tap(2);
+    await h.writes[0](new Error("disk full"));
+    expect(screen.getByText("That count wasn't saved. Try again.")).toBeTruthy();
+    expect(screen.getByLabelText("Shiraz, kg, 6")).toBeTruthy();
+    expect([h.saveCount.mock.calls.length, h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 1, 0]);
+    expect(await h.outbox.entriesFor("S1", "Bar")).toEqual([]);
+    await h.tap(1);
+    await h.writes[1]();
+    await atItem(2);
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    key("Delete");
+    type("7");
+    await h.tap(1);
+    await h.writes[2]();
+    await atItem(2);
+    expect([h.saveCount.mock.calls.length, h.advances()]).toEqual([3, 2]);
+    expect((await h.outbox.entriesFor("S1", "Bar")).map((e) => e.command.rawQty)).toEqual([7]);
+  });
+
+  it("advances without offering a second write when only the reload after the write fails", async () => {
+    const h = await holdWrites();
+    // The first reload after a write is the outbox listener's, the second is saveCount's own.
+    vi.spyOn(h.outbox, "otherAccountPending").mockResolvedValueOnce(0).mockRejectedValueOnce(new Error("read failed"));
+    type("6");
+    await h.tap(1);
+    await h.writes[0]();
+    await atItem(2);
+    expect(screen.queryByText("That count wasn't saved. Try again.")).toBeNull();
+    expect([h.enqueue.mock.calls.length, h.advances()]).toEqual([1, 1]);
+  });
+});

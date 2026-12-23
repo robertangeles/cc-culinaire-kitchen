@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Alert, Pressable, ScrollView, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -59,6 +59,10 @@ export default function AreaCount() {
   const [entry, setEntry] = useState(() => (view.mode === "count" ? view.initial : ""));
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Refs, not `busy`: a second tap can arrive before the redraw. Each `view` object gets one Save.
+  const shown = useRef(view);
+  shown.current = view;
+  const used = useRef<Editor | null>(null);
 
   /** Opens that item, or the review list when there is none. */
   const goTo = (next: SheetItem | undefined) => {
@@ -194,19 +198,33 @@ export default function AreaCount() {
     setEntry(press(entry, key));
   };
   const save = async () => {
+    // A repeat tap, or one from a card that has since been replaced, does nothing.
+    if (shown.current !== view || used.current === view) return;
     // The sheet may have changed since this button was drawn.
     const now = store.getSnapshot().sheets.find((s) => s.categoryName === name)?.items.find((i) => i.ingredientId === item.ingredientId);
     if (value === null || now?.countUnit !== unit) return;
     const next = items[index + 1];
+    used.current = view;
+    const queued = () => store.getSnapshot().entries[name]?.filter((e) => e.command.ingredientId === item.ingredientId).at(-1);
+    const before = JSON.stringify(queued());
+    let saved = true;
     setBusy(true);
     try {
       await store.saveCount(name, { ingredientId: item.ingredientId, ingredientName: item.ingredientName, rawQty: value, countedUnit: unit });
+    } catch {
+      // The write can succeed and the reload after it fail. A new matching entry means it is queued.
+      const after = queued();
+      saved = JSON.stringify(after) !== before && after?.command.rawQty === value && after.command.countedUnit === unit;
+    }
+    setBusy(false);
+    // The chef moved on while this was saving: leave the card now showing alone.
+    if (shown.current !== view) return;
+    if (saved) {
       AccessibilityInfo.announceForAccessibility("Saved on this phone");
       goTo(next);
-    } catch {
+    } else {
       setMessage("That count wasn't saved. Try again.");
-    } finally {
-      setBusy(false);
+      setView({ ...view }); // a new card object, so a fresh tap can retry
     }
   };
 
