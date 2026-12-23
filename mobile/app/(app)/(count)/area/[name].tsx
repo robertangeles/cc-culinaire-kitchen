@@ -77,8 +77,11 @@ export default function AreaCount() {
   const markKey = (id: string) => `${scopeNow()}|${id}`;
   const called = useRef(new Set<string>()); // ingredients this screen has called saveCount for
   const isStale = () => view.mode === "count" && (!!view.stale || !store.getSnapshot().claims[name] || scopeNow() !== view.scope);
-  /** A callback from a card whose scope is gone does nothing but redraw, which shows the recovery view. */
-  const guard = (action: () => void) => () => (isStale() ? setReads((n) => n + 1) : action());
+  /**
+   * A callback from a replaced card, or one whose scope is gone, only redraws. A Discard prompt left open
+   * stays retired even when the old session and claim come back.
+   */
+  const guard = (action: () => void) => () => (shown.current !== view || isStale() ? setReads((n) => n + 1) : action());
 
   /** Opens that item, or the review list when there is none. */
   const goTo = (next: SheetItem | undefined) => {

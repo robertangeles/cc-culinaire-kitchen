@@ -716,6 +716,28 @@ describe("a draft does not outlive its stock take or claim", () => {
     expect([h.saveCount.mock.calls.length, h.rows.size]).toEqual([1, 1]);
   });
 
+  it.each(["moving on", "a removed item"])("keeps the Discard for %s retired after the old claim comes back", async (from) => {
+    const h = await ginDraft();
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    if (from === "a removed item") {
+      h.api.countSheets.mockResolvedValue([{ ...barSheet, items: [barSheet.items[0]] }]);
+      await act(() => h.counts.refresh());
+      key("Discard 42 L and review Bar");
+    } else key("Previous");
+    const discard = (alert.mock.calls[0][2] as Array<{ onPress?: () => void }>)[1];
+    h.announce.mockClear(); // only speech after the scope changes must be free of the old digits
+    await act(() => h.publish("S1", { claimRevision: 3 }));
+    await act(() => h.publish("S1"));
+    await act(async () => discard.onPress!());
+    expect(screen.getByText("Bar was started again")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Save|Submit/ })).toBeNull();
+    expect([h.saveCount.mock.calls.length, h.rows.size]).toEqual([0, 0]);
+    expect(routerMock.back).not.toHaveBeenCalled();
+    h.noDigits();
+    alert.mockRestore();
+  });
+
   it("does not run Discard from a prompt left open across a claim change", async () => {
     const h = await ginDraft();
     const { Alert } = await import("react-native");
