@@ -575,6 +575,24 @@ describe("one Save per card", () => {
 
   const shiraz = { sessionId: "S1", categoryName: "Bar", claimRevision: 2, ingredientId: "i1", ingredientName: "Shiraz", rawQty: 6, countedUnit: "kg" };
 
+  it("turns Save off on a reopened card when the earlier write comes back unconfirmed", async () => {
+    const h = await holdWrites();
+    vi.spyOn(h.rows, "set").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    type("6");
+    await h.tap(1);
+    const { Alert } = await import("react-native");
+    const alert = vi.spyOn(Alert, "alert").mockImplementation((_, __, buttons) => buttons![1].onPress!());
+    key("Review");
+    fireEvent.click(screen.getByRole("button", { name: /^Shiraz:/ }));
+    type("7");
+    await h.writes[0]();
+    expect(screen.getByText("Check the current count for Shiraz before you count it again.")).toBeTruthy();
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+    alert.mockRestore();
+  });
+
   it("counts an identical re-save as saved when a listener throws after the write", async () => {
     const h = await holdWrites();
     await h.outbox.enqueueCommand("count.saveLine", shiraz); // round the held enqueue

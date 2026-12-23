@@ -279,7 +279,7 @@ export default function AreaCount() {
                   : `Enter a count in ${unit} to save. Press 0 if none.`}
             </Text>
           ) : null}
-          <Button label={busy ? "Saving…" : "Save and next"} disabled={value === null || busy} onPress={() => void save()} />
+          <Button label={busy ? "Saving…" : "Save and next"} disabled={value === null || busy || marked} onPress={() => void save()} />
           <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
             <Button kind="quiet" label="Previous" disabled={index === 0} onPress={() => leave(() => goTo(items[index - 1]))} />
             <Button kind="quiet" label="Skip" onPress={() => leave(() => goTo(items[index + 1]))} />
