@@ -43,7 +43,7 @@ export function NudgesCard({ reload }: { reload: number }) {
           {optIn === "failed" ? <Text variant="meta">Couldn't load this setting. Pull down to try again.</Text> : null}
           {error ? <Text variant="error" accessibilityLiveRegion="polite">Couldn't save that. Check your signal and try again.</Text> : null}
         </View>
-        {optIn !== "failed" ? <Switch accessibilityLabel="Proactive nudges" value={optIn} disabled={saving} onValueChange={(on) => void save(on)} trackColor={{ true: c.accentText, false: c.border }} thumbColor={optIn ? c.buttonTo : c.surface} ios_backgroundColor={c.border} /> : null}
+        {optIn !== "failed" ? <Switch accessibilityLabel="Proactive nudges" value={optIn} disabled={saving} onValueChange={(on) => void save(on)} trackColor={{ true: c.accentText, false: c.border }} thumbColor={c.surface} ios_backgroundColor={c.border} /> : null}
       </View>
     </Surface>
   );

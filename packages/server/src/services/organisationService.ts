@@ -133,8 +133,10 @@ export async function createOrganisation(
     })
     .returning();
 
-  // Add creator as admin member of this organisation only. No account role is granted:
-  // `user_role` has no organisation, so it would reach the creator's other organisations (CK-ORG-01).
+  // Add creator as admin member. Still load-bearing on its own: it's what
+  // updateMemberRole's last-admin-demotion guard and the client's
+  // myOrgRole === "admin" checks key off — a separate axis from the
+  // Operations Admin system role granted below.
   await db.transaction(async (tx) => {
     await tx.insert(userOrganisation).values({
       userId,
@@ -143,6 +145,8 @@ export async function createOrganisation(
     });
     await claimMenuItems(tx, userId);
   });
+
+  await grantOperationsAdminRole(userId);
 
   return org;
 }
@@ -384,8 +388,7 @@ export async function getMembership(userId: number, organisationId: number) {
         eq(userOrganisation.organisationId, organisationId),
       ),
     );
-  // Conflicting rows are possible (no unique constraint): the least privileged one answers.
-  return rows.find((r) => r.role !== "admin") ?? rows[0] ?? null;
+  return rows[0] ?? null;
 }
 
 /** Update a member's role in an organisation. */

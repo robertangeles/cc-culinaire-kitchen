@@ -134,8 +134,9 @@ async function linkOrCreate(claims: AppleClaims, input: AppleSignInInput): Promi
     });
   } catch (err) {
     const index = violatedIndex(err);
-    if (index === "uq_oauth_account_apple_subject") {
-      // Two first sign-ins raced and the other won: it is the same person, so use its account.
+    if (index !== undefined) {
+      // Two first sign-ins raced and the other won. The loser usually stops at the winner's email, before it reaches
+      // the Apple link. Only a link for this verified Apple subject lets it in: that is the same person.
       const winner = await userIdForSubject(claims.sub);
       if (winner) return winner;
     }

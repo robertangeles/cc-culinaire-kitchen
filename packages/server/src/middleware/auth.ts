@@ -8,7 +8,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { verifyAccessToken, type TokenPayload } from "../services/authService.js";
 import { log } from "../services/auditService.js";
-import { isScopedKey, needsScopedCheck, withCurrentAuthority } from "../services/scopedAuthority.js";
 
 /** Extends Express Request with the decoded token payload. */
 declare global {
@@ -45,23 +44,12 @@ export function authenticate(req: Request, res: Response, next: NextFunction) {
     return;
   }
 
-  let claims: TokenPayload;
   try {
-    claims = verifyAccessToken(token);
+    req.user = verifyAccessToken(token);
+    next();
   } catch {
     res.status(401).json({ error: "Invalid or expired token.", code: "UNAUTHENTICATED" });
-    return;
   }
-
-  if (!needsScopedCheck(claims)) {
-    req.user = claims;
-    next();
-    return;
-  }
-  return withCurrentAuthority(claims.sub, claims).then((current) => {
-    req.user = current;
-    next();
-  }, next);
 }
 
 /**
@@ -123,8 +111,6 @@ export function requireRole(...roles: string[]) {
 export interface PermissionPrincipal {
   roles: string[];
   permissions: string[];
-  /** Set by `authenticate` when current rows no longer give this caller the Administrator role. */
-  staleAdministrator?: boolean;
 }
 
 /**
@@ -144,9 +130,7 @@ export interface PermissionPrincipal {
  * @returns true if the principal may proceed.
  */
 export function hasPermission(principal: PermissionPrincipal, ...perms: string[]): boolean {
-  // CK-ORG-01: a token whose Administrator role has gone bypasses nothing that is organisation-scoped.
-  const bypass = principal.roles.includes("Administrator") && !(principal.staleAdministrator && perms.some(isScopedKey));
-  if (bypass) return true;
+  if (principal.roles.includes("Administrator")) return true;
   return principal.permissions.some((p) => perms.includes(p));
 }
 

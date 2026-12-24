@@ -1,14 +1,14 @@
 import { useCallback } from "react";
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useSession } from "../../../src/runtime/appContext";
 import { EmptyCard } from "../../../src/orders/ListState";
 import { useRoster } from "../../../src/roster/RosterProvider";
-import { answerNeeded, dayLabel, hiddenConsents, isOver, published, rosterSections, shownSwaps, statusWord, timeLabel } from "../../../src/roster/shiftView";
+import { answerNeeded, dayLabel, hiddenConsents, published, rosterSections, shownSwaps, statusWord, timeLabel } from "../../../src/roster/shiftView";
 import { ScreenHeader } from "../../../src/ui/ScreenHeader";
 import { SectionLabel } from "../../../src/ui/SectionLabel";
 import { ServerPage } from "../../../src/ui/ServerPage";
-import { Chip, Surface, rowDivider } from "../../../src/ui/Surface";
+import { Chip, PressRow, Surface, rowDivider } from "../../../src/ui/Surface";
 import { Text } from "../../../src/ui/Text";
 import { fontFamily, size, space } from "../../../src/theme";
 import { useColors } from "../../../src/ui/theme";
@@ -42,17 +42,17 @@ export default function Roster() {
     >
       <Surface>
         {links.map((l, i) => (
-          <Pressable
+          <PressRow
             key={l.href}
             accessibilityRole="button"
             accessibilityLabel={l.badge ? `${l.label}, ${l.badge}` : l.label}
             onPress={() => router.push(l.href)}
-            style={({ pressed }) => [{ minHeight: size.tap, flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.lg, backgroundColor: pressed ? c.surface : undefined }, rowDivider(i, c.border)]}
+            style={[{ minHeight: size.tap, flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.lg, paddingVertical: space.xs }, rowDivider(i, c.border)]}
           >
             <Text style={{ flex: 1, fontFamily: fontFamily.uiStrong }}>{l.label}</Text>
             {l.badge ? <Chip label={l.badge} /> : null}
             <Text style={{ color: c.accentText, fontSize: 22 }}>›</Text>
-          </Pressable>
+          </PressRow>
         ))}
       </Surface>
       {waiting > 0 ? <Text variant="meta" accessibilityLiveRegion="polite">{waiting === 1 ? "1 shift needs your answer" : `${waiting} shifts need your answer`}</Text> : null}
@@ -65,12 +65,12 @@ export default function Roster() {
             {section.shifts.map((s, i) => {
               const word = statusWord(s, now);
               return (
-                <Pressable
+                <PressRow
                   key={s.assignmentId}
                   accessibilityRole="button"
                   accessibilityLabel={[dayLabel(s), timeLabel(s), s.roleName, s.locationName, s.isPublicHoliday ? "Public holiday" : null, word].filter(Boolean).join(", ")}
                   onPress={() => router.push({ pathname: "/shift", params: { shiftId: s.shiftId } })}
-                  style={({ pressed }) => [{ padding: space.lg, gap: space.xs, opacity: isOver(s, now) ? 0.6 : 1, backgroundColor: pressed ? c.surface : undefined }, rowDivider(i, c.border)]}
+                  style={[{ padding: space.lg, gap: space.xs }, rowDivider(i, c.border)]}
                 >
                   <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: space.sm }}>
                     <Text variant="heading">{dayLabel(s)}</Text>
@@ -78,7 +78,7 @@ export default function Roster() {
                   </View>
                   <Text style={{ fontFamily: fontFamily.uiStrong }}>{timeLabel(s)}</Text>
                   <Text variant="meta">{[s.roleName, s.locationName, s.isPublicHoliday ? "Public holiday" : null].filter(Boolean).join(" · ")}</Text>
-                </Pressable>
+                </PressRow>
               );
             })}
           </Surface>

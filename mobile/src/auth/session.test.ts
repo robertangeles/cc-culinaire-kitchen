@@ -17,6 +17,7 @@ function setup(overrides: Partial<Record<keyof AuthApi, unknown>> = {}, googleId
     verifyMfa: vi.fn(async () => counter),
     me: vi.fn(async () => counter),
     signOut: vi.fn(async () => {}),
+    endSignIn: vi.fn(() => () => true),
     locationContext: vi.fn(async () => ctx([loc("L1")], "L1")),
     selectLocation: vi.fn(async () => {}),
     joinOrganisation: vi.fn(async () => {}),

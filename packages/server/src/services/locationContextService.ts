@@ -78,9 +78,8 @@ export async function getUserLocationContext(
 
   // Admin rights belong to the org they were granted in: being admin of a
   // second org must not open the primary org's locations.
+  const isOrgAdmin = memberships[0].role === "admin";
   const primaryOrgId = memberships[0].organisationId;
-  // Conflicting rows for that organisation (no unique constraint) never confer admin.
-  const isOrgAdmin = memberships.every((m) => m.organisationId !== primaryOrgId || m.role === "admin");
 
   // Get locations based on role
   let locations;

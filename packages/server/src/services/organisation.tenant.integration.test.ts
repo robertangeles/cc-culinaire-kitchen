@@ -11,7 +11,7 @@ import type { Request, Response } from "express";
 import { eq, and, inArray } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { organisation, user, userOrganisation, userRole, role } from "../db/schema.js";
-import { createOrganisation, joinOrganisation, leaveOrganisation, grantOperationsAdminRole } from "./organisationService.js";
+import { createOrganisation, joinOrganisation, leaveOrganisation } from "./organisationService.js";
 import { getUserWithRolesAndPermissions, type TokenPayload } from "./authService.js";
 import {
   handleUpdateOrganisation,
@@ -111,9 +111,23 @@ describe.skipIf(!RUN)("Operations Admin — tenant isolation (real DB)", () => {
     await db.delete(user).where(inArray(user.userId, [userA, userB, userC, userD]));
   });
 
-  it("createOrganisation grants the creator no account role (CK-ORG-01)", async () => {
-    secondOrgForUserA = (await createOrganisation(userA, { name: `${tag}-orgA-second` })).organisationId;
-    expect(await db.select().from(userRole).where(eq(userRole.userId, userA))).toHaveLength(0);
+  it("createOrganisation grants the creator exactly one Operations Admin user_role row", async () => {
+    const rows = await db
+      .select()
+      .from(userRole)
+      .where(and(eq(userRole.userId, userA), eq(userRole.roleId, opsAdminRoleId)));
+    expect(rows).toHaveLength(1);
+  });
+
+  it("creating a second organisation for the same user never duplicates the grant", async () => {
+    const secondOrg = await createOrganisation(userA, { name: `${tag}-orgA-second` });
+    secondOrgForUserA = secondOrg.organisationId;
+
+    const rows = await db
+      .select()
+      .from(userRole)
+      .where(and(eq(userRole.userId, userA), eq(userRole.roleId, opsAdminRoleId)));
+    expect(rows).toHaveLength(1);
   });
 
   it("Operations Admin of org A cannot manage org B's members, despite holding the same global permission org B's own admin holds", async () => {
@@ -310,7 +324,6 @@ describe.skipIf(!RUN)("Operations Admin — grant is revoked, not just orphaned 
   it("leaving your only admin org revokes the Operations Admin grant", async () => {
     const org = await createOrganisation(userE, { name: `${tag}-orgE` });
     orgE = org.organisationId;
-    await grantOperationsAdminRole(userE); // a grant made before CK-ORG-01
     expect(await holdsOperationsAdmin(userE)).toBe(true);
 
     await leaveOrganisation(userE, orgE);
@@ -323,7 +336,6 @@ describe.skipIf(!RUN)("Operations Admin — grant is revoked, not just orphaned 
     orgF = first.organisationId;
     const second = await createOrganisation(userF, { name: `${tag}-orgE-second` });
     orgESecond = second.organisationId;
-    await grantOperationsAdminRole(userF);
     expect(await holdsOperationsAdmin(userF)).toBe(true);
 
     await leaveOrganisation(userF, orgF);
@@ -334,7 +346,6 @@ describe.skipIf(!RUN)("Operations Admin — grant is revoked, not just orphaned 
   it("being demoted (Make Member) out of your only admin org revokes the grant", async () => {
     const org = await createOrganisation(userG, { name: `${tag}-orgG` });
     orgG = org.organisationId;
-    await grantOperationsAdminRole(userG);
     expect(await holdsOperationsAdmin(userG)).toBe(true);
 
     const authUserG = await getUserWithRolesAndPermissions(userG);

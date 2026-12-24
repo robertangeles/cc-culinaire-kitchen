@@ -129,6 +129,17 @@ describe("what an order says", () => {
     expect(lineStock(line(), "L1", at({ currentQty: 4 }))).toBe("In stock 4 kg");
   });
 
+  // The web's rule (PurchaseOrderList.tsx): the venue's par, else the organisation's.
+  it("shows the organisation par only where the venue has set none", () => {
+    const at = (over: object) => ({ locationId: "L1", items: [OrderItemSchema.parse({ ingredientId: "i1", ingredientName: "Flour", baseUnit: "kg", currentQty: 4, orgParLevel: "25", ...over })] });
+    const kg = line({ orderedUnit: "kg" });
+    expect(lineStock(kg, "L1", at({ parLevel: null }))).toBe("In stock 4 kg, par 25 kg");
+    expect(lineStock(kg, "L1", at({ parLevel: 0 }))).toBe("In stock 4 kg, par 0 kg");
+    expect(lineStock(kg, "L1", at({ parLevel: 12 }))).toBe("In stock 4 kg, par 12 kg");
+    expect(lineStock(kg, "L1", at({ currentQty: null }))).toBe("Par 25 kg");
+    expect(lineStock(kg, "L2", at({}))).toBeNull();
+  });
+
   it("shows no stock from another location, for another ingredient or in an unrelated unit", () => {
     const items = [OrderItemSchema.parse({ ingredientId: "i1", ingredientName: "Flour", baseUnit: "L", purchaseUnit: "tub", currentQty: 91, parLevel: 99 })];
     expect(lineStock(line({ orderedUnit: "L" }), "L1", { locationId: "L2", items })).toBeNull();

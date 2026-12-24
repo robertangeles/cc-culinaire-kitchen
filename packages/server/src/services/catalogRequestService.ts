@@ -6,12 +6,12 @@
  * for HQ review. On approval, the item joins the master catalogue.
  */
 
-import { eq, and, desc, count } from "drizzle-orm";
+import { eq, and, desc, count, getTableColumns } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { AppError } from "../utils/appError.js";
-import { getLocationInOrg } from "./locationContextService.js";
 import {
   pendingCatalogRequest,
+  storeLocation,
   ingredient,
   locationIngredient,
 } from "../db/schema.js";
@@ -97,9 +97,11 @@ export async function listMyRequests(
 
 /** List pending requests for HQ review */
 export async function listPendingRequests(organisationId: number) {
+  // The venue must belong to the request's organisation, as approve and reject require (CK-ORG-01).
   return db
-    .select()
+    .select(getTableColumns(pendingCatalogRequest))
     .from(pendingCatalogRequest)
+    .innerJoin(storeLocation, and(eq(storeLocation.storeLocationId, pendingCatalogRequest.storeLocationId), eq(storeLocation.organisationId, organisationId)))
     .where(
       and(
         eq(pendingCatalogRequest.organisationId, organisationId),
@@ -107,6 +109,19 @@ export async function listPendingRequests(organisationId: number) {
       ),
     )
     .orderBy(desc(pendingCatalogRequest.createdDttm));
+}
+
+/** A pending request, read only when it and its venue belong to the organisation (CK-ORG-01). */
+async function findPendingRequest(requestId: string, organisationId: number) {
+  const [request] = await db
+    .select(getTableColumns(pendingCatalogRequest))
+    .from(pendingCatalogRequest)
+    .innerJoin(storeLocation, and(eq(storeLocation.storeLocationId, pendingCatalogRequest.storeLocationId), eq(storeLocation.organisationId, organisationId)))
+    .where(and(eq(pendingCatalogRequest.requestId, requestId), eq(pendingCatalogRequest.organisationId, organisationId)));
+
+  if (!request) throw new Error("Request not found");
+  if (request.status !== "PENDING") throw new Error("Request already reviewed");
+  return request;
 }
 
 /** Approve a request — create the ingredient in the master catalogue */
@@ -120,19 +135,7 @@ export async function approveRequest(
     itemType?: string;
   },
 ) {
-  // Fetch the request
-  const [request] = await db
-    .select()
-    .from(pendingCatalogRequest)
-    .where(
-      and(
-        eq(pendingCatalogRequest.requestId, requestId),
-        eq(pendingCatalogRequest.organisationId, organisationId),
-      ),
-    );
-
-  if (!request || !(await getLocationInOrg(request.storeLocationId, organisationId))) throw new Error("Request not found");
-  if (request.status !== "PENDING") throw new Error("Request already reviewed");
+  const request = await findPendingRequest(requestId, organisationId);
 
   // Create the ingredient in the master catalogue
   const [newIngredient] = await db
@@ -177,18 +180,7 @@ export async function rejectRequest(
   adminUserId: number,
   reason: string,
 ) {
-  const [request] = await db
-    .select()
-    .from(pendingCatalogRequest)
-    .where(
-      and(
-        eq(pendingCatalogRequest.requestId, requestId),
-        eq(pendingCatalogRequest.organisationId, organisationId),
-      ),
-    );
-
-  if (!request || !(await getLocationInOrg(request.storeLocationId, organisationId))) throw new Error("Request not found");
-  if (request.status !== "PENDING") throw new Error("Request already reviewed");
+  await findPendingRequest(requestId, organisationId);
 
   const [updated] = await db
     .update(pendingCatalogRequest)

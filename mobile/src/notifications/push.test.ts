@@ -16,7 +16,7 @@ function setup(over: { permission?: Permission; afterAsk?: Permission; token?: (
   const kvMap = new Map<string, string>();
   const kv: KvStore = { get: async (k) => kvMap.get(k) ?? null, set: async (k, v) => void kvMap.set(k, v), delete: async (k) => void kvMap.delete(k) };
   const user = { current: 7 as number | null };
-  const push = createPush({ native, api, kv, getUserId: () => user.current });
+  const push = createPush({ native, api, kv, getUserId: () => user.current, lease: () => () => true });
   return { push, native, api, kvMap, user };
 }
 
@@ -33,7 +33,7 @@ describe("push on this phone", () => {
     const t = setup();
     await t.push.enable();
     expect(t.native.requestPermission).toHaveBeenCalledTimes(1);
-    expect(t.api.registerDevice).toHaveBeenCalledWith("ExponentPushToken[abc]", "android");
+    expect(t.api.registerDevice).toHaveBeenCalledWith("ExponentPushToken[abc]", "android", expect.any(Function));
     expect(t.push.getStatus()).toBe("on");
   });
 
@@ -75,7 +75,7 @@ describe("push on this phone", () => {
     const t = setup();
     await t.push.enable();
     await t.push.disable();
-    expect(t.api.unregisterDevice).toHaveBeenCalledWith("ExponentPushToken[abc]");
+    expect(t.api.unregisterDevice).toHaveBeenCalledWith("ExponentPushToken[abc]", undefined, undefined, expect.any(Function));
     await t.push.sync();
     expect(t.api.registerDevice).toHaveBeenCalledTimes(1);
     expect(t.push.getStatus()).toBe("off");
@@ -86,7 +86,7 @@ describe("push on this phone", () => {
     await t.push.enable();
     t.api.unregisterDevice.mockRejectedValueOnce(new ApiError("timeout"));
     await t.push.beforeSignOut();
-    expect(t.api.unregisterDevice).toHaveBeenCalledWith("ExponentPushToken[abc]", 3000);
+    expect(t.api.unregisterDevice).toHaveBeenCalledWith("ExponentPushToken[abc]", 3000, undefined);
     expect(t.kvMap.has("push.token.7")).toBe(false);
   });
 

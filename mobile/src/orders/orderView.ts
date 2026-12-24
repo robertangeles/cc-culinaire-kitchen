@@ -263,7 +263,8 @@ export function lineStock(line: OrderLine, orderLocationId: string, source: Loca
   const item = source.items.find((i) => i.ingredientId === line.ingredientId);
   const unit = item?.baseUnit.trim();
   if (!item || !unit || !(same(line.orderedUnit, unit) || (item.purchaseUnit && same(line.orderedUnit, item.purchaseUnit)))) return null;
-  const { currentQty: stock, parLevel: par } = item;
+  const stock = item.currentQty;
+  const par = item.parLevel ?? item.orgParLevel;
   const text = [stock === null ? null : `In stock ${formatQty(stock)} ${unit}`, par === null ? null : `${stock === null ? "Par" : "par"} ${formatQty(par)} ${unit}`].filter(Boolean).join(", ");
   return text || null;
 }

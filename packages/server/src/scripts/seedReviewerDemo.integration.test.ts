@@ -130,7 +130,7 @@ describe.skipIf(!RUN)("seedReviewerDemo (real DB)", { timeout: 120_000 }, () => 
     expect(await benchAs(userId)).toHaveLength(DEMO_FIRST_BENCH_MESSAGES.length + DEMO_BENCH_MESSAGES.length);
   });
 
-  it("the reviewer can delete the first account, and a rerun brings it back in the same kitchen, with no approval right", async () => {
+  it("the reviewer can delete the first account, and a rerun brings it back in the same kitchen, still able to approve", async () => {
     await deleteOwnAccount(userId, { password: first.password }, new Date());
     const out = await seedReviewerDemo(first, second);
     remember(out);
@@ -142,7 +142,7 @@ describe.skipIf(!RUN)("seedReviewerDemo (real DB)", { timeout: 120_000 }, () => 
     userId = out.userId;
     expect((await getMembership(userId, orgId))?.role).toBe("admin");
     const me = await getUserWithRolesAndPermissions(userId);
-    expect(me?.permissions).not.toContain("purchasing:approve"); // CK-ORG-01: Operations Admin proves no approval grant
+    expect(me?.permissions).toContain("purchasing:approve");
     expect(me?.permissions).not.toContain("bench:moderate");
     expect((await benchAs(userId)).filter((m) => m.userId === secondUserId)).toHaveLength(DEMO_BENCH_MESSAGES.length);
     expect((await benchAs(secondUserId)).filter((m) => m.userId === userId)).toHaveLength(DEMO_FIRST_BENCH_MESSAGES.length);

@@ -25,9 +25,7 @@ import {
   emailVerification,
   oauthAccount,
   passwordReset,
-  userOrganisation,
 } from "../db/schema.js";
-import { withCurrentAuthority } from "./scopedAuthority.js";
 import { sendVerificationEmail, sendPasswordResetEmail } from "./emailService.js";
 import { encryptUserPii, decryptUserPii, hashForLookup } from "./piiService.js";
 import { getAllSettings } from "./settingsService.js";
@@ -337,16 +335,6 @@ export async function getUserWithRolesAndPermissions(
     permKeys = [...new Set(perms.map((p) => p.permissionKey))];
   }
 
-  // The organisation page is gated on this key in the client. The server decides from the local admin membership
-  // alone, so the key is derived here for local admins and no account role is written for it (CK-ORG-01).
-  const [adminOf] = await db
-    .select({ id: userOrganisation.organisationId })
-    .from(userOrganisation)
-    .where(and(eq(userOrganisation.userId, userId), eq(userOrganisation.role, "admin")))
-    .limit(1);
-  if (adminOf && !permKeys.includes("org:manage-organisation")) permKeys.push("org:manage-organisation");
-  const current = await withCurrentAuthority(userId, { roles: roleNames, permissions: permKeys });
-
   return {
     userId: row.userId,
     userName: pii.userName,
@@ -359,7 +347,7 @@ export async function getUserWithRolesAndPermissions(
     subscriptionTier: row.subscriptionTier,
     userStatus: row.userStatus,
     roles: roleNames,
-    permissions: current.permissions,
+    permissions: permKeys,
   };
 }
 
