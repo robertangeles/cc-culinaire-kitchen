@@ -17,6 +17,7 @@ import {
   wasteLog,
   prepSession,
 } from "../db/schema.js";
+import { agreedRole, currentMemberships } from "./membership.js";
 import { encryptPii, decryptPii } from "../utils/crypto.js";
 import { decryptUserPii } from "./piiService.js";
 import { seedDefaultAreas } from "./storageAreaService.js";
@@ -219,6 +220,15 @@ export async function getStoreLocation(storeLocationId: string) {
   return { ...row, ...pii };
 }
 
+/** The organisation that owns a venue: all an admin decision needs before any venue detail is read. */
+export async function getStoreLocationOwner(storeLocationId: string) {
+  const [row] = await db
+    .select({ organisationId: storeLocation.organisationId })
+    .from(storeLocation)
+    .where(eq(storeLocation.storeLocationId, storeLocationId));
+  return row ?? null;
+}
+
 /** Get all active store locations for an organisation. */
 export async function getOrgStoreLocations(organisationId: number) {
   const rows = await db
@@ -313,35 +323,28 @@ export async function deactivateStoreLocation(storeLocationId: string) {
 
 /** Join a store location via store key (self-serve). */
 export async function joinStoreLocation(userId: number, storeKey: string) {
-  // Look up location by store key
-  const locations = await db
-    .select()
+  // Read only what the decision needs: the venue's state and details wait for the membership check.
+  const [target] = await db
+    .select({ storeLocationId: storeLocation.storeLocationId, organisationId: storeLocation.organisationId })
     .from(storeLocation)
     .where(eq(storeLocation.storeKey, storeKey));
 
-  if (locations.length === 0) {
+  if (!target) {
     throw new JoinError("Store key not found.", "STORE_KEY_NOT_FOUND", 404);
   }
 
-  const location = locations[0];
+  // Cross-org guard: verify user is a member of the org that owns this location
+  if (agreedRole(await currentMemberships(userId, target.organisationId), target.organisationId) === null) {
+    throw new JoinError("You must be a member of this organisation first.", "NOT_ORG_MEMBER", 403);
+  }
+
+  const [location] = await db
+    .select()
+    .from(storeLocation)
+    .where(eq(storeLocation.storeLocationId, target.storeLocationId));
 
   if (!location.isActiveInd) {
     throw new JoinError("This location is no longer active.", "LOCATION_INACTIVE", 400);
-  }
-
-  // Cross-org guard: verify user is a member of the org that owns this location
-  const membership = await db
-    .select()
-    .from(userOrganisation)
-    .where(
-      and(
-        eq(userOrganisation.userId, userId),
-        eq(userOrganisation.organisationId, location.organisationId)
-      )
-    );
-
-  if (membership.length === 0) {
-    throw new JoinError("You must be a member of this organisation first.", "NOT_ORG_MEMBER", 403);
   }
 
   // Check if already assigned
@@ -589,34 +592,21 @@ export async function getLocationPulse(storeLocationId: string) {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Get store locations assigned to a user (direct assignments only). */
-export async function getUserStoreLocations(userId: number) {
+/** The venues of one organisation assigned to a user, with only the fields the location context returns. */
+export async function getUserStoreLocations(userId: number, organisationId: number) {
   const rows = await db
     .select({
       storeLocationId: storeLocation.storeLocationId,
       organisationId: storeLocation.organisationId,
       locationName: storeLocation.locationName,
       classification: storeLocation.classification,
-      addressLine1: storeLocation.addressLine1,
-      addressLine2: storeLocation.addressLine2,
-      suburb: storeLocation.suburb,
       state: storeLocation.state,
-      country: storeLocation.country,
-      postcode: storeLocation.postcode,
       locationNameEnc: storeLocation.locationNameEnc,
       locationNameIv: storeLocation.locationNameIv,
       locationNameTag: storeLocation.locationNameTag,
-      locationAddressEnc: storeLocation.locationAddressEnc,
-      locationAddressIv: storeLocation.locationAddressIv,
-      locationAddressTag: storeLocation.locationAddressTag,
-      storeKey: storeLocation.storeKey,
       colorAccent: storeLocation.colorAccent,
       photoPath: storeLocation.photoPath,
       ianaTimezone: storeLocation.ianaTimezone,
-      isActiveInd: storeLocation.isActiveInd,
-      createdBy: storeLocation.createdBy,
-      createdDttm: storeLocation.createdDttm,
-      updatedDttm: storeLocation.updatedDttm,
     })
     .from(userStoreLocation)
     .innerJoin(
@@ -626,6 +616,7 @@ export async function getUserStoreLocations(userId: number) {
     .where(
       and(
         eq(userStoreLocation.userId, userId),
+        eq(storeLocation.organisationId, organisationId),
         eq(storeLocation.isActiveInd, true)
       )
     );
@@ -641,7 +632,17 @@ export async function hasLocationAccess(
   userId: number,
   storeLocationId: string
 ): Promise<boolean> {
-  // Check direct assignment
+  const [location] = await db
+    .select({ organisationId: storeLocation.organisationId })
+    .from(storeLocation)
+    .where(eq(storeLocation.storeLocationId, storeLocationId));
+  if (!location) return false;
+
+  // Membership of the venue's organisation comes first: an assignment alone proves nothing (CK-ORG-01).
+  const role = agreedRole(await currentMemberships(userId, location.organisationId), location.organisationId);
+  if (role === null) return false;
+  if (role === "admin") return true;
+
   const assignment = await db
     .select()
     .from(userStoreLocation)
@@ -651,27 +652,5 @@ export async function hasLocationAccess(
         eq(userStoreLocation.storeLocationId, storeLocationId)
       )
     );
-
-  if (assignment.length > 0) return true;
-
-  // Check org admin status
-  const location = await db
-    .select({ organisationId: storeLocation.organisationId })
-    .from(storeLocation)
-    .where(eq(storeLocation.storeLocationId, storeLocationId));
-
-  if (location.length === 0) return false;
-
-  const membership = await db
-    .select()
-    .from(userOrganisation)
-    .where(
-      and(
-        eq(userOrganisation.userId, userId),
-        eq(userOrganisation.organisationId, location[0].organisationId),
-        eq(userOrganisation.role, "admin")
-      )
-    );
-
-  return membership.length > 0;
+  return assignment.length > 0;
 }

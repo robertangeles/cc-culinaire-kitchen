@@ -191,6 +191,16 @@ describe.skipIf(!RUN)("Sign in with Apple (real DB)", { timeout: 120_000 }, () =
       expect(await rows(s)).toHaveLength(1);
     });
 
+    it("never gives the loser of a race the account of a different Apple ID with the same email", async () => {
+      const subs = [sub(), sub()];
+      const email = `${tag}-race2@it.test`;
+      const results = await Promise.allSettled(subs.map((s) => signInWithApple(appleInput({ sub: s, email }))));
+      const winners = results.flatMap((r) => (r.status === "fulfilled" ? [track(r.value.userId)] : []));
+      expect(winners).toHaveLength(1);
+      expect(await userCount(email)).toBe(1);
+      expect((await rows(subs[0])).length + (await rows(subs[1])).length).toBe(1);
+    });
+
     it("is refused for a suspended account, and for a cancelled one", async () => {
       const s = sub();
       const authUser = await signInWithApple(appleInput({ sub: s, email: `${tag}-susp@it.test` }));

@@ -7,7 +7,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 type Profile = { developmentClient?: boolean; distribution?: string; channel?: string; environment?: string; autoIncrement?: boolean; env?: Record<string, string>; android?: { buildType?: string } };
 const eas = JSON.parse(readFileSync(resolve(root, "eas.json"), "utf8")) as { cli: { appVersionSource?: string }; build: Record<string, Profile>; submit?: Record<string, { android?: { track?: string } }> };
 const app = JSON.parse(readFileSync(resolve(root, "app.json"), "utf8")).expo as Record<string, any>;
-const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as { dependencies: Record<string, string> };
+const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as { dependencies: Record<string, string>; scripts: Record<string, string> };
 
 describe("EAS build profiles", () => {
   it("development is a dev client an internal tester can install, as an APK", () => {
@@ -155,5 +155,11 @@ describe("app config for iPhone and iPad", () => {
     const withScheme = await build("com.googleusercontent.apps.123-abc");
     expect(withScheme.plugins).toContainEqual(["@react-native-google-signin/google-signin", { iosUrlScheme: "com.googleusercontent.apps.123-abc" }]);
     expect(withScheme.plugins).not.toContain("@react-native-google-signin/google-signin");
+  });
+});
+
+describe("EAS build hook", () => {
+  it("builds the shared package on the build worker before the app is bundled (its dist is not in the repo)", () => {
+    expect(pkg.scripts["eas-build-post-install"]).toBe("pnpm --filter @culinaire/shared build");
   });
 });

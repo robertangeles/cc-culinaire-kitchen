@@ -7,12 +7,12 @@
  * Used by Kitchen Ops modules to scope data by location.
  */
 
-import { eq, and, asc, or, isNull, inArray, type SQL } from "drizzle-orm";
+import { eq, and, or, isNull, inArray, type SQL } from "drizzle-orm";
+import { primaryMembership } from "./membership.js";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { db } from "../db/index.js";
 import {
   user,
-  userOrganisation,
   userLocationPreference,
   storeLocation,
 } from "../db/schema.js";
@@ -55,18 +55,10 @@ export interface LocationContext {
 export async function getUserLocationContext(
   userId: number
 ): Promise<LocationContext> {
-  // Get user's org memberships. The earliest membership is the primary org:
-  // without an ORDER BY the "first" row was whichever Postgres returned.
-  const memberships = await db
-    .select({
-      organisationId: userOrganisation.organisationId,
-      role: userOrganisation.role,
-    })
-    .from(userOrganisation)
-    .where(eq(userOrganisation.userId, userId))
-    .orderBy(asc(userOrganisation.userOrganisationId));
+  // The earliest membership is the primary org, with no fallback to a later one (CK-ORG-01).
+  const primary = await primaryMembership(userId);
 
-  if (memberships.length === 0) {
+  if (!primary) {
     return {
       locations: [],
       selectedLocationId: null,
@@ -78,8 +70,8 @@ export async function getUserLocationContext(
 
   // Admin rights belong to the org they were granted in: being admin of a
   // second org must not open the primary org's locations.
-  const isOrgAdmin = memberships[0].role === "admin";
-  const primaryOrgId = memberships[0].organisationId;
+  const isOrgAdmin = primary.role === "admin";
+  const primaryOrgId = primary.organisationId;
 
   // Get locations based on role
   let locations;
@@ -98,9 +90,7 @@ export async function getUserLocationContext(
     }));
   } else {
     // Staff sees only assigned locations
-    const assigned = (await getUserStoreLocations(userId)).filter(
-      (loc) => loc.organisationId === primaryOrgId,
-    );
+    const assigned = await getUserStoreLocations(userId, primaryOrgId);
     locations = assigned.map((loc) => ({
       storeLocationId: loc.storeLocationId,
       organisationId: loc.organisationId,

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentRef, ReactNode, Ref } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { fontFamily, fontSize, radius, size } from "../theme";
@@ -13,9 +13,11 @@ interface Props {
   kind?: "primary" | "ghost" | "quiet" | "danger";
   /** A mark before the label (the Google "G"). */
   leading?: ReactNode;
+  /** Only the primary button takes it: to give the focus back to what opened a form. */
+  ref?: Ref<ComponentRef<typeof View>>;
 }
 
-export function Button({ label, onPress, disabled, kind = "primary", leading }: Props) {
+export function Button({ label, onPress, disabled, kind = "primary", leading, ref }: Props) {
   const c = useColors();
   if (kind === "ghost") {
     return (
@@ -40,7 +42,7 @@ export function Button({ label, onPress, disabled, kind = "primary", leading }: 
     );
   }
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{ disabled: !!disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [{ opacity: disabled ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
+    <Pressable ref={ref} accessibilityRole="button" accessibilityState={{ disabled: !!disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [{ opacity: disabled ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
       <LinearGradient colors={[c.buttonFrom, c.buttonTo]} style={styles.primary}>
         <Text style={{ color: c.buttonText, fontFamily: fontFamily.uiStrong, fontSize: fontSize.body + 2 }}>{label}</Text>
       </LinearGradient>

@@ -1,13 +1,28 @@
 import type { ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
-import { fontFamily, fontSize, space } from "../theme";
+import { Pressable, StyleSheet, View, type PressableProps } from "react-native";
+import { fontFamily, fontSize, radius, space } from "../theme";
 import { Text } from "./Text";
 import { useColors } from "./theme";
 
-/** The first app's grouped list: rows sit on one rounded sunk-paper surface, divided by hairlines. */
+/** The first app's grouped list: rows sit on one rounded card, divided by hairlines. */
 export function Surface({ children }: { children: ReactNode }) {
   const c = useColors();
-  return <View style={[styles.surface, { backgroundColor: c.field, borderColor: c.border }]}>{children}</View>;
+  return <View style={[styles.surface, { backgroundColor: c.surface, borderColor: c.border }]}>{children}</View>;
+}
+
+/** A tappable row in a card. Held, it draws an inset outline over itself: fill and text do not change. */
+export function PressRow({ children, ...props }: Omit<PressableProps, "children"> & { children: ReactNode }) {
+  const c = useColors();
+  return (
+    <Pressable {...props}>
+      {({ pressed }) => (
+        <>
+          {children}
+          {pressed ? <View testID="press-outline" style={[styles.outline, { borderColor: c.accentText }]} /> : null}
+        </>
+      )}
+    </Pressable>
+  );
 }
 
 /** A row's divider style: a hairline above every row but the first. */
@@ -27,5 +42,6 @@ export function Chip({ label }: { label: string }) {
 
 const styles = StyleSheet.create({
   surface: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  outline: { position: "absolute", top: 2, right: 2, bottom: 2, left: 2, borderWidth: 2, borderRadius: radius.button, pointerEvents: "none" },
   chip: { borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: space.md, paddingVertical: space.xs },
 });

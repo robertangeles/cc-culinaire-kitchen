@@ -1,8 +1,8 @@
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 import type { OrderSummary } from "@culinaire/shared/schemas/purchasing";
 import { expectedLabel } from "../receiving/receivingFlow";
 import { fontFamily, radius, size, space } from "../theme";
-import { Chip, rowDivider } from "../ui/Surface";
+import { Chip, PressRow, rowDivider } from "../ui/Surface";
 import { Text } from "../ui/Text";
 import { useColors } from "../ui/theme";
 import { APPROVE_BLOCKED, dayLabel, itemCount, money, statusLabel, waiting } from "./orderView";
@@ -31,11 +31,11 @@ export function OrderRow({ order, index, now, queue, onPress }: { order: OrderSu
   const wait = waiting(order.status === "PENDING_APPROVAL" ? order.submittedAt : null, now);
   const second = queue ? [order.createdByUserName && `By ${order.createdByUserName}`].filter(Boolean).join(" · ") : when ?? created;
   return (
-    <Pressable
+    <PressRow
       accessibilityRole="button"
       accessibilityLabel={[supplier, `order ${order.poNumber}`, queue ? null : statusLabel(order.status), itemCount(order.lineCount), total, wait?.label, second].filter(Boolean).join(", ")}
       onPress={onPress}
-      style={({ pressed }) => [{ minHeight: size.tap + 14, justifyContent: "center", paddingVertical: space.md, paddingHorizontal: space.lg, gap: space.xs, backgroundColor: pressed ? c.surface : undefined }, rowDivider(index, c.border)]}
+      style={[{ minHeight: size.tap + 14, justifyContent: "center", paddingVertical: space.md, paddingHorizontal: space.lg, gap: space.xs }, rowDivider(index, c.border)]}
     >
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: space.md }}>
         <Text variant="heading" style={{ flexShrink: 1 }}>{supplier}</Text>
@@ -48,6 +48,6 @@ export function OrderRow({ order, index, now, queue, onPress }: { order: OrderSu
       {second ? <Text variant={when === "Overdue" ? "error" : "meta"}>{second}</Text> : null}
       {wait ? <WaitBadge submittedAt={order.submittedAt} now={now} /> : null}
       {queue && order.canApprove === false ? <Text variant="muted">{APPROVE_BLOCKED}</Text> : null}
-    </Pressable>
+    </PressRow>
   );
 }

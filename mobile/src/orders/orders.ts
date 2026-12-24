@@ -29,8 +29,11 @@ export interface OrdersCtx {
 
 export function createOrders({ api, kv, user, locationId, now }: { api: OrdersApi; kv: KvStore; user: AuthUser; locationId: string; now: () => string }): OrdersCtx {
   const rights = orderRights(user);
+  const orderKey = (name: string) => `orders.${user.userId}.${locationId}.${name}`;
+  // Every filter and the approvals are the one orders list on the server: refused one, refused all.
+  const refusedWith = [...FILTERS.map((f) => f.label), "approvals"].map(orderKey);
   const orders = (name: string, statuses: readonly string[]) =>
-    createCachedList<OrderSummary>({ kv, key: `orders.${user.userId}.${locationId}.${name}`, fetch: (offset) => api.list(locationId, statuses, offset), schema: OrderListSchema, id: (o) => o.poId, pageSize: PAGE, message: loadMessage, now });
+    createCachedList<OrderSummary>({ kv, refusedWith, key: orderKey(name), fetch: (offset) => api.list(locationId, statuses, offset), schema: OrderListSchema, id: (o) => o.poId, pageSize: PAGE, message: loadMessage, now });
   const lists = new Map<FilterLabel, CachedList<OrderSummary>>();
   const approvals = orders("approvals", PENDING);
   return {

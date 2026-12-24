@@ -48,7 +48,7 @@ export interface SessionDeps {
   /** Opens Apple's sign-in sheet and returns what the server verifies, or null when the person closes it. Absent off iOS. */
   appleCredential?: () => Promise<AppleCredential | null>;
   /** Runs while still signed in, just before signing out (this phone's push token is unregistered). Must not throw. */
-  beforeSignOut?: () => Promise<void>;
+  beforeSignOut?: (departing: () => boolean) => Promise<void>;
 }
 
 const GENERIC = "Something went wrong. Try again.";
@@ -79,12 +79,15 @@ export function createSession({ api, hasTokens, snapshots, googleIdToken, appleC
     listeners.forEach((l) => l());
   }
 
+  let leaving: { departing: () => boolean; done: Promise<void> } | null = null;
+  let latest = 0; // only the newest request ends "busy": an old sign-out finishing late leaves a newer sign-in's alone
   async function run(work: () => Promise<void>) {
+    const mine = ++latest;
     set({ busy: true });
     try {
       await work();
     } finally {
-      set({ busy: false });
+      if (mine === latest) set({ busy: false });
     }
   }
 
@@ -279,12 +282,21 @@ export function createSession({ api, hasTokens, snapshots, googleIdToken, appleC
     },
 
     signOut() {
-      return run(async () => {
-        await beforeSignOut?.();
-        await api.signOut();
+      if (leaving?.departing()) return leaving.done; // a second tap is the same sign-out
+      const departing = api.endSignIn(); // before anything waits: ordinary work stops here
+      const done = run(async () => {
+        await beforeSignOut?.(departing);
+        await api.signOut(departing);
+        if (!departing()) return; // someone signed in meanwhile: the screen and saved user are theirs
         await snapshots.save(null);
-        set({ state: { phase: "signedOut" } });
+        if (departing()) set({ state: { phase: "signedOut" } });
       });
+      const over = () => {
+        if (leaving?.done === done) leaving = null;
+      };
+      leaving = { departing, done };
+      void done.then(over, over);
+      return done;
     },
 
     /** After the person changed their name or picture: read them again, so every screen shows the change. A failure keeps what is shown. */

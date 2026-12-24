@@ -2,18 +2,22 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act, cleanup as cleanupRender } from "@testing-library/react";
 import { Alert, Linking } from "react-native";
-import { returnToScreen, routerMock, searchParams } from "../testing/mocks";
+import { returnToScreen, routerMock, searchParams, sessionState } from "../testing/mocks";
+import { holdRow, rgb, css } from "../testing/held";
+import { palettes } from "../src/theme";
 import { SuggestionBlockSchema, SupplierSchema } from "@culinaire/shared/schemas/purchasing";
-import { ApiError } from "../src/api/client";
+import { ApiError, createApiClient, type Tokens } from "../src/api/client";
 import { COLUMN_WIDTH } from "../src/ui/Screen";
-import { OrdersContextProvider } from "../src/orders/OrdersProvider";
+import { OrdersContextProvider, OrdersProvider } from "../src/orders/OrdersProvider";
 import { admin, api, confirm, flour, detail, discrepancy, main, memoryKv, order, ordersFor, person, resetApi } from "./ordersHarness";
 
 vi.mock("../src/runtime/appContext", async () => {
   const { sessionState } = await import("../testing/mocks");
-  return { useSession: () => sessionState.current, client: {} };
+  return { useSession: () => sessionState.current, session: { getSnapshot: () => sessionState.current }, client: { request } };
 });
-vi.mock("../src/storage/kv", () => ({ sqliteKv: {} }));
+const request = vi.hoisted(() => vi.fn());
+const kvSpy = vi.hoisted(() => ({ get: vi.fn(async () => null), set: vi.fn(async (_k: string, _v: string) => {}), delete: vi.fn(async (_k: string) => {}) }));
+vi.mock("../src/storage/kv", () => ({ sqliteKv: kvSpy }));
 // The share sheet is native; what reaches it is orderPdf.test.ts's.
 const sharePdf = vi.hoisted(() => vi.fn(async (_pdf: Blob, _poNumber: string) => {}));
 vi.mock("../src/orders/orderPdf", () => ({ shareOrderPdf: sharePdf }));
@@ -777,6 +781,211 @@ describe("suppliers", () => {
     expect(button(/^Call Fresh Farms/)).toBeTruthy();
   });
 
+  describe("adding one", () => {
+    const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const fill = async () => {
+      render(<Suppliers />, ordersFor(admin));
+      fireEvent.click(await find("Add supplier"));
+      type("Supplier name", " Test Greens ");
+    };
+
+    it("is not offered without inventory:manage", async () => {
+      render(<Suppliers />, ordersFor(person(["inventory:count"])));
+      expect(await screen.findByText("Fresh Farms")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Add supplier" })).toBeNull();
+    });
+
+    it("puts the focus in the name on opening, and back on Add supplier after Cancel", async () => {
+      await fill();
+      expect(document.activeElement).toBe(screen.getByLabelText("Supplier name"));
+      fireEvent.click(button("Cancel"));
+      expect(document.activeElement).toBe(button("Add supplier"));
+    });
+
+    it("sends the filled fields only, then shows the new list", async () => {
+      await fill();
+      type("Email (optional)", "   ");
+      type("Phone (optional)", "0000 000 000");
+      api.suppliers.mockResolvedValue([supplier({ supplierId: "s9", supplierName: "Test Greens" })]);
+      fireEvent.click(button("Save supplier"));
+      expect(await screen.findByText("Test Greens")).toBeTruthy();
+      expect(api.createSupplier).toHaveBeenCalledWith({ supplierName: "Test Greens", contactPhone: "0000 000 000" }, expect.any(Function));
+      expect(screen.queryByLabelText("Supplier name")).toBeNull();
+    });
+
+    it("on a duplicate name says so, refreshes the list and keeps what was typed", async () => {
+      await fill();
+      api.createSupplier.mockRejectedValue(new ApiError("conflict"));
+      api.suppliers.mockResolvedValue([supplier({ supplierId: "s9", supplierName: "Test Greens" })]);
+      fireEvent.click(button("Save supplier"));
+      const message = await screen.findByText("A supplier with this name already exists.");
+      const name = screen.getByLabelText("Supplier name");
+      // The message sits between the name and the next field, and the name has the focus.
+      expect(name.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(message.compareDocumentPosition(screen.getByLabelText("Contact name (optional)")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await waitFor(() => expect(document.activeElement).toBe(name));
+      expect(await screen.findByText("Test Greens")).toBeTruthy();
+      expect((screen.getByLabelText("Supplier name") as HTMLInputElement).value).toBe(" Test Greens ");
+      expect(api.suppliers).toHaveBeenCalledTimes(2);
+    });
+
+    it("says a lost reply may or may not have saved", async () => {
+      await fill();
+      api.createSupplier.mockRejectedValue(offline());
+      await press(button("Save supplier"));
+      expect(screen.getByText(/needs a connection.*may or may not be saved/)).toBeTruthy();
+    });
+
+    it("reads nothing more when the reply lands while signing out", async () => {
+      await fill();
+      let saved!: () => void;
+      api.createSupplier.mockReturnValue(new Promise<void>((ok) => (saved = ok)));
+      await press(button("Save supplier"));
+      sessionState.current = { ...sessionState.current, busy: true };
+      await act(async () => saved());
+      expect(api.suppliers).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // Through the real provider: leaving an account or location retires its supplier list.
+  describe.each(["signed out", "moved to another location"])("once the person has %s", (how) => {
+    const gets = () => request.mock.calls.filter(([method]) => method === "GET").length;
+    const held = () => {
+      let ok!: (v: unknown) => void, no!: (e: unknown) => void;
+      const promise = new Promise((a, b) => ((ok = a), (no = b)));
+      return { promise, ok, no };
+    };
+    /** Saves a supplier, then returns the step that leaves. The second list read is the one after the save. */
+    async function saving(post: Promise<unknown>, followUp: Promise<unknown>) {
+      ordersFor(admin);
+      let reads = 0;
+      request.mockReset().mockImplementation((method: string) => (method === "POST" ? post : ++reads === 2 ? followUp : Promise.resolve([])));
+      const at = (locationId: string) => (
+        <OrdersProvider user={admin} locationId={locationId}>
+          <Suppliers />
+        </OrdersProvider>
+      );
+      const view = render(at("L1"));
+      fireEvent.click(await find("Add supplier"));
+      fireEvent.change(screen.getByLabelText("Supplier name"), { target: { value: "Test Greens" } });
+      await press(button("Save supplier"));
+      return async () => {
+        await act(async () => void (how === "signed out" ? view.unmount() : view.rerender(at("L2"))));
+        kvSpy.set.mockClear();
+        kvSpy.delete.mockClear();
+      };
+    }
+
+    it.each(["saved", "refused"])("a late %s save reads nothing", async (reply) => {
+      const post = held();
+      const leave = await saving(post.promise, Promise.resolve([]));
+      await leave();
+      const before = gets();
+      await act(async () => (reply === "saved" ? post.ok(undefined) : post.no(new ApiError("conflict"))));
+      expect(gets()).toBe(before);
+    });
+
+    it.each(["rows", "refusal"])("a late list reply (%s) leaves the phone's copy alone", async (reply) => {
+      const followUp = held();
+      const leave = await saving(Promise.resolve(undefined), followUp.promise);
+      await leave();
+      await act(async () => (reply === "rows" ? followUp.ok([]) : followUp.no(new ApiError("forbidden"))));
+      expect(kvSpy.set).not.toHaveBeenCalled();
+      expect(kvSpy.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  // The real provider, orders calls and API client over a fake transport and made-up tokens.
+  describe("the save belongs to the sign-in that made it (CK30-ISO-2)", () => {
+    const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status });
+    const refreshed = () => reply(200, { tokens: { accessToken: "A2", refreshToken: "R1" } });
+    const hold = <T,>() => {
+      let release!: (v: T) => void;
+      return { promise: new Promise<T>((ok) => (release = ok)), release };
+    };
+    const body = { supplierName: "Test Greens", contactPhone: "0000 000 000" };
+
+    /** Presses Save over a transport whose answers to the POST are `posts`, in order. `setup` holds the token read before the first send. */
+    async function save(posts: Array<Response | Promise<Response>>, refresh: Response | Promise<Response> = refreshed(), setup?: Promise<void>) {
+      ordersFor(admin);
+      let tokens: Tokens | null = { accessToken: "A1", refreshToken: "R1" };
+      let holdLoad: Promise<void> | undefined = undefined;
+      const sent: Array<{ token: string | null; body: unknown }> = [];
+      let refreshes = 0;
+      const client = createApiClient({
+        baseUrl: "https://api.test",
+        appVersion: "0.1.0",
+        tokenStore: { load: async () => (await holdLoad, tokens), save: async (t) => void (tokens = t), clear: async () => void (tokens = null) },
+        fetchFn: (async (url: string, init: RequestInit) => {
+          if (url.endsWith("/api/auth/refresh")) return (refreshes++, refresh);
+          if (init.method !== "POST") return reply(200, []);
+          sent.push({ token: new Headers(init.headers).get("authorization"), body: JSON.parse(init.body as string) });
+          return posts.shift()!;
+        }) as typeof fetch,
+      });
+      request.mockReset().mockImplementation(client.request);
+      const at = (locationId: string) => (
+        <OrdersProvider user={admin} locationId={locationId}>
+          <Suppliers />
+        </OrdersProvider>
+      );
+      const view = render(at("L1"));
+      fireEvent.click(await find("Add supplier"));
+      fireEvent.change(screen.getByLabelText("Supplier name"), { target: { value: "Test Greens" } });
+      fireEvent.change(screen.getByLabelText("Phone (optional)"), { target: { value: "0000 000 000" } });
+      holdLoad = setup;
+      await press(button("Save supplier"));
+      const leave = (how: string) =>
+        act(async () => {
+          if (how === "moved location") return view.rerender(at("L2"));
+          view.unmount();
+          tokens = { accessToken: "B1", refreshToken: "BR1" };
+        });
+      return { sent, leave, refreshes: () => refreshes };
+    }
+
+    describe.each(["someone else signed in", "moved location"])("when %s", (how) => {
+      it("before the first send, sends nothing", async () => {
+        const setup = hold<void>();
+        const s = await save([], undefined, setup.promise);
+        await s.leave(how);
+        await act(async () => setup.release());
+        expect(s.sent).toEqual([]);
+      });
+
+      it("while the first send is out, neither refreshes nor sends again", async () => {
+        const first = hold<Response>();
+        const s = await save([first.promise]);
+        await s.leave(how);
+        await act(async () => first.release(reply(401)));
+        expect(s.sent).toEqual([{ token: "Bearer A1", body }]);
+        expect(s.refreshes()).toBe(0);
+      });
+
+      it("while the token refreshes, does not send again", async () => {
+        const refresh = hold<Response>();
+        const s = await save([reply(401)], refresh.promise);
+        await waitFor(() => expect(s.refreshes()).toBe(1));
+        await s.leave(how);
+        await act(async () => refresh.release(refreshed()));
+        expect(s.sent).toEqual([{ token: "Bearer A1", body }]);
+      });
+    });
+
+    it("in the same sign-in, saves after a token refresh", async () => {
+      const s = await save([reply(401), reply(201)]);
+      await waitFor(() => expect(screen.queryByLabelText("Supplier name")).toBeNull());
+      expect(s.sent).toEqual([{ token: "Bearer A1", body }, { token: "Bearer A2", body }]);
+    });
+
+    it("a denied save is sent once and says so", async () => {
+      const s = await save([reply(403)]);
+      expect(await screen.findByText("You don't have access to that.")).toBeTruthy();
+      expect(s.sent).toHaveLength(1);
+      expect(s.refreshes()).toBe(0);
+    });
+  });
+
   it("searches a long list", async () => {
     api.suppliers.mockResolvedValue(Array.from({ length: 8 }, (_, i) => supplier({ supplierId: `s${i}`, supplierName: i === 3 ? "Dairy Co" : `Farm ${i}` })));
     render(<Suppliers />, ordersFor(admin));
@@ -846,5 +1055,16 @@ describe("reorder suggestions", () => {
     render(<Suggestions />, ordersFor(person(["inventory:count", "purchasing:draft"])));
     expect(await screen.findByText("You don't have permission to see reorder suggestions.")).toBeTruthy();
     expect(api.suggestions).not.toHaveBeenCalled();
+  });
+});
+
+describe("held rows (#5321)", () => {
+  it("a held link and a held overdue order draw the outline without repainting", async () => {
+    api.list.mockResolvedValue([order({ status: "SENT", expectedDeliveryDate: "2026-01-05" })]);
+    render(<Orders />, ordersFor(admin));
+    const row = await find(/^Fresh Farms, order PO-100/);
+    expect(css(screen.getByText("Overdue")).color).toBe(rgb(palettes.light.danger));
+    await holdRow(row);
+    await holdRow(button(/^Suppliers/));
   });
 });
