@@ -6,12 +6,13 @@
  */
 
 import crypto from "crypto";
-import { eq, and } from "drizzle-orm";
+import { eq, and, asc } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { organisation, userOrganisation, user, role, userRole } from "../db/schema.js";
 import { encryptOrgPii, decryptOrgPii, decryptUserPii } from "./piiService.js";
 import { JoinError } from "./joinErrors.js";
 import { claimMenuItems } from "./menuAccess.js";
+import { agreedRole, currentMemberships } from "./membership.js";
 import { evictFromOrganisationRoom } from "./benchSocketService.js";
 
 /** Generate a short random join key. */
@@ -217,8 +218,11 @@ export async function getOrganisation(organisationId: number) {
   return { ...row, ...pii };
 }
 
-/** Get the organisation a user belongs to (first one). */
-export async function getUserOrganisation(userId: number) {
+/**
+ * Get the organisation a user belongs to (first one). A caller deciding access passes the organisation it has
+ * already validated, so no other organisation's fields are read.
+ */
+export async function getUserOrganisation(userId: number, organisationId?: number) {
   const rows = await db
     .select({
       organisationId: organisation.organisationId,
@@ -250,7 +254,8 @@ export async function getUserOrganisation(userId: number) {
       organisation,
       eq(userOrganisation.organisationId, organisation.organisationId)
     )
-    .where(eq(userOrganisation.userId, userId));
+    .where(and(eq(userOrganisation.userId, userId), organisationId === undefined ? undefined : eq(userOrganisation.organisationId, organisationId)))
+    .orderBy(asc(userOrganisation.userOrganisationId));
 
   const row = rows[0];
   if (!row) return null;
@@ -379,16 +384,8 @@ export async function getOrganisationMembers(organisationId: number) {
 
 /** Check whether a user is a member of an organisation, returning the membership row. */
 export async function getMembership(userId: number, organisationId: number) {
-  const rows = await db
-    .select()
-    .from(userOrganisation)
-    .where(
-      and(
-        eq(userOrganisation.userId, userId),
-        eq(userOrganisation.organisationId, organisationId),
-      ),
-    );
-  return rows[0] ?? null;
+  const role = agreedRole(await currentMemberships(userId, organisationId), organisationId);
+  return role === null ? null : { userId, organisationId, role };
 }
 
 /** Update a member's role in an organisation. */
@@ -459,8 +456,7 @@ export async function removeMember(organisationId: number, targetUserId: number)
 
 /** Regenerate the join key for an organisation (org admins only). */
 export async function regenerateJoinKey(userId: number, organisationId: number) {
-  const org = await getOrganisation(organisationId);
-  if (!org) throw new Error("Organisation not found.");
+  // Decide first (CK-ORG-01): a missing organisation holds no membership, and both are refused alike.
   const membership = await getMembership(userId, organisationId);
   if (!membership || membership.role !== "admin") {
     throw new Error("Only organisation admins can regenerate the join key.");
