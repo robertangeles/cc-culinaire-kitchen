@@ -53,6 +53,22 @@ describe("stock store", () => {
     expect(s.getSnapshot()).toMatchObject({ phase: "ready", offline: true, dashboard, savedAt: NOW });
   });
 
+  it("shows none of the saved quantities or value once this person may no longer see them", async () => {
+    const t = setup();
+    await t.make().refresh();
+    const kept = JSON.parse(t.kvMap.get("stock.1.L1")!);
+    kept.dashboard.stockLevels = [{ ingredientId: "i1", ingredientName: "Salt", ingredientCategory: "dry_goods", baseUnit: "kg", currentQty: 1, parLevel: 10 }];
+    Object.assign(kept.dashboard.stockSummary, { stockValue: 12, valueByCategory: [{ category: "dry_goods", value: 12 }] });
+    t.kvMap.set("stock.1.L1", JSON.stringify(kept));
+    t.over.fail = new ApiError("network");
+    t.over.canSeeQty = false;
+    const s = t.make();
+    await s.refresh();
+    expect(s.canSeeQty).toBe(false);
+    expect(s.getSnapshot().items.map((i) => i.currentQty)).toEqual([undefined, undefined]);
+    expect(JSON.stringify(s.getSnapshot().dashboard)).not.toMatch(/currentQty|stockValue|valueByCategory/i);
+  });
+
   it("has no figures when nothing was downloaded yet and there is no signal, but still offers the catalogue kept for the picker", async () => {
     const s = setup({ fail: new ApiError("network") }).make();
     await s.refresh();

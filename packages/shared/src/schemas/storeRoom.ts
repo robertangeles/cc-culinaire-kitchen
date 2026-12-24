@@ -56,6 +56,8 @@ export const LocationItemSchema = z.object({
   baseUnit: z.string().catch(""),
   /** The location's par, else null. */
   parLevel: numeric.nullable().catch(null),
+  /** The organisation's par, used when the location sets none. Absent in a copy saved by an older app. */
+  orgParLevel: numeric.nullable().optional().catch(undefined),
   /** False when the item is not active at this location (no row there, or switched off). */
   activeInd: z.boolean().catch(false),
   currentQty: hiddenQty,
