@@ -1151,9 +1151,11 @@ describe("a callback reads who owns the card when it runs, before any redraw", (
 
   /** The card again under the Save's scope. */
   const openShiraz = () => act(async () => void fireEvent.click(screen.getByRole("button", { name: /^Shiraz/ })));
-  const instructionAlone = () => {
+  // The refreshes published the row, so the card shows it as Review does. The dropped read adds nothing.
+  const instructionWithRow = () => {
     expect(screen.getByText(instruction)).toBeTruthy();
-    expect(screen.queryByText(/Checking the count|Shiraz: 6 kg · /)).toBeNull();
+    expect(screen.queryByText(/Checking the count/)).toBeNull();
+    expect(screen.getByText("Shiraz: 6 kg · Saved on this phone")).toBeTruthy();
     expect(saveButton().getAttribute("aria-disabled")).toBe("true");
   };
 
@@ -1167,7 +1169,7 @@ describe("a callback reads who owns the card when it runs, before any redraw", (
     expect(h.lookup).toHaveBeenCalledTimes(reads);
     await restore();
     await openShiraz();
-    instructionAlone();
+    instructionWithRow();
   });
 
   it.each(["stock take", "claim"] as const)("in Review, a changed %s drops the result of a held read", async (what) => {
@@ -1176,7 +1178,7 @@ describe("a callback reads who owns the card when it runs, before any redraw", (
     await h.finish();
     await restore();
     await openShiraz();
-    instructionAlone();
+    instructionWithRow();
   });
 
   it("in Review under the same scope, a return reads again, writes nothing and keeps the row", async () => {
@@ -1311,5 +1313,106 @@ describe("a callback reads who owns the card when it runs, before any redraw", (
     expect(screen.getByLabelText("Shiraz, kg, nothing typed")).toBeTruthy();
     expect(saveButton().getAttribute("aria-disabled")).toBe("true");
     expect([h.saveCount.mock.calls.length, h.announce.mock.calls.length]).toEqual([1, 0]);
+  });
+});
+
+describe("an uncertain Save holds Review and Submit", () => {
+  const reason = () => screen.queryByTestId("review-submit-reason-unresolved")?.textContent ?? null;
+  const off = () => screen.getByRole("button", { name: "Submit area" }).getAttribute("aria-disabled") === "true";
+  const press = (name: string | RegExp) => act(async () => void fireEvent.click(screen.getByRole("button", { name })));
+  const ginRow = (text: string) => screen.getByRole("button", { name: `Gin: ${text}` });
+
+  /** Saves Gin 42 L with the write kept and then rejected (`proven` skips that), then opens Review. Drain is held. */
+  async function saveGin(read: "match" | "failed" | "none" | "held" | "proven", { shared = false, shiraz = true } = {}) {
+    const h = await makeHarness({ api: {
+      areaLines: vi.fn(async () => (shiraz ? [{ ingredientId: "i1", rawQty: 0, countedUnit: "kg" }] : [])),
+      submitArea: vi.fn(async () => ({ ok: false as const, missing: [], message: "Stub refused." })),
+    } });
+    if (shared) {
+      h.api.countSheets.mockResolvedValue([{ ...barSheet, items: barSheet.items.map((i) => ({ ...i, alsoIn: ["Stock Room"] })) }]);
+      await h.counts.refresh();
+    }
+    const submit = vi.spyOn(h.counts, "submit");
+    render(<AreaCount />);
+    if (!shiraz) key("Skip");
+    const put = vi.spyOn(h.store, "put");
+    if (read !== "proven") put.mockImplementationOnce(async (row) => (h.rows.set(row.id, { ...row }), Promise.reject(new Error("disk full"))));
+    const lookup = vi.spyOn(h.outbox, "entriesFor");
+    if (read === "failed") lookup.mockRejectedValueOnce(new Error("read failed"));
+    if (read === "none") lookup.mockResolvedValueOnce([]);
+    if (read === "held") lookup.mockReturnValueOnce(new Promise(() => {}));
+    type("42");
+    await press("Save and next");
+    if (read !== "proven") await press("Review");
+    const calls = () => [submit.mock.calls.length, h.api.submitArea.mock.calls.length];
+    return { ...h, put, calls };
+  }
+
+  it.each(["failed", "none", "held"] as const)("%s read: says to check, and Submit makes no call, before and after a late drain", async (read) => {
+    const h = await saveGin(read);
+    expect(ginRow("Check the current count").contains(screen.getByTestId("review-row-unresolved-i2"))).toBe(true);
+    expect([reason(), off()]).toEqual(["Submit is off. Check the current count for Gin.", true]);
+    await press("Submit area");
+    await act(() => h.outbox.drain());
+    expect(ginRow("42 L · Accepted")).toBeTruthy();
+    expect([reason(), off()]).toEqual(["Submit is off. Check the current count for Gin.", true]);
+    await press("Submit area");
+    expect(h.calls()).toEqual([0, 0]);
+  });
+
+  it("a matching row shows its own state on card and Review, through a late drain, and stays unresolved", async () => {
+    const h = await saveGin("match");
+    expect(ginRow("42 L · Saved on this phone")).toBeTruthy();
+    expect(screen.getByText("1 count is still waiting to send.")).toBeTruthy();
+    expect([reason(), off()]).toEqual([null, true]);
+    await press(/^Gin/);
+    expect(screen.getByText("Gin: 42 L · Saved on this phone")).toBeTruthy();
+    await act(() => h.outbox.drain());
+    expect(screen.getByText("Gin: 42 L · Accepted")).toBeTruthy();
+    expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+    await press("Review");
+    expect(ginRow("42 L · Accepted")).toBeTruthy();
+    expect([reason(), off()]).toEqual(["Submit is off. Check the current count for Gin.", true]);
+    await press("Submit area");
+    expect([...h.calls(), h.put.mock.calls.length, h.rows.size, h.send.mock.calls.length]).toEqual([0, 0, 3, 1, 1]);
+  });
+
+  it("control: a proven Save is only waiting, and once sent Submit is pressed once", async () => {
+    const h = await saveGin("proven");
+    expect([reason(), off()]).toEqual([null, true]);
+    await act(() => h.outbox.drain());
+    expect([reason(), off()]).toEqual([null, false]);
+    await press("Submit area");
+    expect(h.calls()).toEqual([1, 1]);
+  });
+
+  it("control: a Gin never saved stays Not counted and Submit is pressed once", async () => {
+    const h = await makeHarness({ api: { areaLines: vi.fn(async () => [{ ingredientId: "i1", rawQty: 0, countedUnit: "kg" }]) } });
+    const submit = vi.spyOn(h.counts, "submit");
+    render(<AreaCount />);
+    await press("Review");
+    expect(ginRow("Not counted")).toBeTruthy();
+    await press("Submit area");
+    expect([submit.mock.calls.length, h.api.submitArea.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it.each([[true, []], [false, ["Enter a count (0 if none) for 1 shared item."]]])("a shared Gin is never asked for a 0 (Shiraz counted: %s)", async (shiraz, gaps) => {
+    await saveGin("none", { shared: true, shiraz });
+    expect(ginRow("Check the current count")).toBeTruthy();
+    expect(screen.queryAllByText(/^Enter a count/).map((n) => n.textContent)).toEqual(gaps);
+    expect([reason(), off()]).toEqual(["Submit is off. Check the current count for Gin.", true]);
+  });
+
+  it("a later claim carries no lock, and a Submit drawn under the earlier one makes no call", async () => {
+    const h = await saveGin("none");
+    await act(() => h.outbox.drain()); // an unsent row would hold Submit by itself
+    const before = h.counts.getSnapshot();
+    h.api.activeSession.mockResolvedValue({ ...before.session!, categories: [{ categoryName: "Bar", categoryStatus: "IN_PROGRESS", claimedByUserId: 1, claimRevision: 3 }] } as never);
+    await act(() => h.counts.refresh());
+    expect([reason(), off()]).toEqual([null, false]);
+    const spy = vi.spyOn(h.counts, "getSnapshot").mockReturnValue({ ...h.counts.getSnapshot(), claims: { Bar: { claimRevision: 4 } } });
+    await press("Submit area");
+    spy.mockRestore();
+    expect(h.calls()).toEqual([0, 0]);
   });
 });

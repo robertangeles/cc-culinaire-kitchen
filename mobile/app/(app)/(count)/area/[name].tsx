@@ -33,6 +33,9 @@ type Editor =
 /** Digits only belong to the unit they were counted in. A count with no unit matches nothing. */
 const sameUnit = (answer: Answer, item: SheetItem) => answer.countedUnit !== "" && answer.countedUnit === item.countUnit;
 
+/** A Save nobody can vouch for. `found` is what its read saw, current only while the outbox is as published `at` the ask. */
+type Unsure = { rawQty: number; unit: string; found?: Answer; at?: unknown };
+
 const NOT_SAVED = "That count wasn't saved. Try again.";
 
 /** Whose kitchen is on the phone right now. Read when called: it changes before the screen redraws. */
@@ -107,15 +110,22 @@ export default function AreaCount() {
   const shown = useRef(view);
   shown.current = view;
   const used = useRef<Editor | null>(null);
-  // Saves nobody can vouch for. Save stays off for that ingredient and claim while this editor is mounted.
-  const unknown = useRef(new Map<string, string | null>()); // each value is its status line
+  // Save stays off for that ingredient and claim while this editor is mounted. `null`: nothing was written, so
+  // only the card is held. Anything else is unresolved and holds Submit too.
+  const unknown = useRef(new Map<string, Unsure | null>());
   const [, setReads] = useState(0);
   // Uncertain Saves whose outbox read has not landed while this editor was in view. Each return reads again.
-  const reads = useRef(new Map<string, { name: string; scope: string; match: () => Promise<Answer | undefined> }>());
+  const reads = useRef(new Map<string, { scope: string; match: () => Promise<Answer | undefined> }>());
   const away = useRef(new Set<string>()); // marks set out of view: focus moves to their lines, so no live region
   const readEnded = useRef("");
   const lines = useRef<ComponentRef<typeof View>>(null);
   const markKey = (id: string) => `${scopeNow()}|${id}`;
+  const unsure = (id: string) => unknown.current.get(markKey(id));
+  /** The current row for an unresolved item, for the card, Review and Submit alike. It never proves the Save. */
+  const rowFor = (id: string) => {
+    const mark = unsure(id);
+    return (mark?.found && mark.at === store.getSnapshot().entries[name] ? mark.found : undefined) ?? inScope(id);
+  };
   const called = useRef(new Set<string>()); // ingredients this screen has called saveCount for
   const isStale = () => otherScope() || (view.mode === "count" && (!!view.stale || !store.getSnapshot().claims[name] || scopeNow() !== view.scope));
   const mounted = useRef(true);
@@ -150,8 +160,8 @@ export default function AreaCount() {
   };
   const index = view.mode === "count" ? items.findIndex((i) => i.ingredientId === view.item.ingredientId) : -1;
   const item = items[index];
-  const held = view.mode === "count" ? unknown.current.get(markKey(view.item.ingredientId)) : undefined;
-  const marked = held !== undefined;
+  const mark = view.mode === "count" ? unsure(view.item.ingredientId) : undefined;
+  const marked = mark !== undefined;
   const stale = isStale();
   // Latched, and the draft is dropped: a claim that comes back must not bring the old number with it.
   if (stale && view.mode === "count" && !view.stale) {
@@ -206,11 +216,9 @@ export default function AreaCount() {
     if (!asked) return;
     // The Save's own stock take and claim, whichever view is on screen: once either goes, its read is dropped.
     const lapsed = () => otherScope() || scopeNow() !== asked.scope;
-    const drop = () => {
-      reads.current.delete(key);
-      unknown.current.set(key, null);
-    };
+    const drop = () => void reads.current.delete(key);
     if (lapsed()) return drop();
+    const at: unknown = store.getSnapshot().entries[name];
     const mine = { ...asked };
     reads.current.set(key, mine);
     void mine.match().catch(() => undefined).then((found) => {
@@ -220,8 +228,9 @@ export default function AreaCount() {
         const owner = ownerState();
         if (owner === "inactive") return; // dropped: the next return reads again
         reads.current.delete(key);
-        if (owner === "own") {
-          unknown.current.set(key, found ? `${mine.name}: ${found.rawQty} ${found.countedUnit} · ${SAVE_LABEL[found.saveState]}` : null);
+        const was = unknown.current.get(key);
+        if (owner === "own" && was) {
+          unknown.current.set(key, { ...was, found, at });
           readEnded.current = key;
         }
       }
@@ -319,8 +328,18 @@ export default function AreaCount() {
   }
 
   if (view.mode === "review") {
-    const rows = reviewRows(items, answers);
-    const check = submitCheck(rows);
+    const seen = new Map(answers);
+    for (const { ingredientId: id } of items) {
+      if (!unsure(id)) continue;
+      const row = rowFor(id);
+      if (row) seen.set(id, row);
+      else seen.delete(id);
+    }
+    const rows = reviewRows(items, seen);
+    const check = submitCheck(rows.filter((r) => r.answer || !unsure(r.ingredientId)));
+    // Queued and stuck rows have their own line below. The rest need one naming what holds Submit.
+    const open = rows.filter((r) => unsure(r.ingredientId) && (!r.answer || r.answer.saveState === "accepted"));
+    const drawn = scopeNow();
     const blockers = [
       check.gaps > 0 ? `Enter a count (0 if none) for ${check.gaps} shared ${check.gaps === 1 ? "item" : "items"}.` : null,
       check.needsAttention > 0 ? `${check.needsAttention} ${check.needsAttention === 1 ? "count needs" : "counts need"} attention.` : null,
@@ -328,7 +347,8 @@ export default function AreaCount() {
     ].filter(Boolean);
 
     const submit = async () => {
-      if (isStale()) return setReads((n) => n + 1);
+      // This button belongs to the stock take and claim it was drawn under, with nothing left unresolved.
+      if (isStale() || scopeNow() !== drawn || items.some((i) => unsure(i.ingredientId))) return setReads((n) => n + 1);
       setBusy(true);
       setMessage(null);
       const result = await store.submit(name);
@@ -347,22 +367,27 @@ export default function AreaCount() {
             <Text variant="title">Review {name}</Text>
             {offline}
             <Surface>
-            {rows.map((r, i) => (
+            {rows.map((r, i) => {
+              const checkIt = !r.answer && !!unsure(r.ingredientId);
+              const text = checkIt ? "Check the current count" : rowText(r.kind, r.answer, r.alsoIn);
+              return (
               <Pressable
                 key={r.ingredientId}
                 accessibilityRole="button"
-                accessibilityLabel={`${r.name}: ${rowText(r.kind, r.answer, r.alsoIn)}`}
+                accessibilityLabel={`${r.name}: ${text}`}
                 onPress={() => goTo(items[i])}
                 style={[{ minHeight: size.tap + 8, justifyContent: "center", paddingVertical: space.sm, paddingHorizontal: space.lg }, rowDivider(i, c.border)]}
               >
                 <Text variant="heading">{r.name}</Text>
-                <Text variant={r.kind === "needs_attention" || r.kind === "shared_gap" ? "error" : "muted"}>{rowText(r.kind, r.answer, r.alsoIn)}</Text>
+                <Text testID={checkIt ? `review-row-unresolved-${r.ingredientId}` : undefined} variant={checkIt || r.kind === "needs_attention" || r.kind === "shared_gap" ? "error" : "muted"}>{text}</Text>
               </Pressable>
-            ))}
+              );
+            })}
             </Surface>
             {blockers.map((b) => <Text key={b as string} variant="muted">{b}</Text>)}
+            {open.length ? <Text testID="review-submit-reason-unresolved" variant="muted">Submit is off. Check the current count for {open.length === 1 ? open[0].name : `${open.length} items`}.</Text> : null}
             {message ? <Text variant="error" accessibilityLiveRegion="polite">{message}</Text> : null}
-            <Button label={busy ? "Submitting…" : "Submit area"} disabled={!check.ok || busy} onPress={() => void submit()} />
+            <Button label={busy ? "Submitting…" : "Submit area"} disabled={!check.ok || busy || items.some((i) => unsure(i.ingredientId))} onPress={() => void submit()} />
             <Button kind="quiet" label="Back to areas" onPress={() => router.back()} />
           </Column>
         </ScrollView>
@@ -373,6 +398,10 @@ export default function AreaCount() {
   // Only a Save still in flight gets here without its item.
   if (!item) return <SafeAreaView style={{ flex: 1, backgroundColor: c.bg, padding: space.xl }}><Text>Saving…</Text></SafeAreaView>;
 
+  const row = mark ? rowFor(item.ingredientId) : undefined;
+  const held = mark && row && row.rawQty === mark.rawQty && row.countedUnit === mark.unit
+    ? `${item.ingredientName}: ${row.rawQty} ${row.countedUnit} · ${SAVE_LABEL[row.saveState]}`
+    : mark && reads.current.has(markKey(item.ingredientId)) ? `Checking the count for ${item.ingredientName}.` : null;
   const scoped = inScope(item.ingredientId);
   const current = scoped ?? answers.get(item.ingredientId);
   const value = parseEntry(entry);
@@ -408,8 +437,8 @@ export default function AreaCount() {
     // Ownership first: only the editor that still owns the card may read the outbox about it.
     const after = ownerState();
     if (failure instanceof SaveUnknownError && after !== "changed") {
-      unknown.current.set(key, `Checking the count for ${item.ingredientName}.`);
-      reads.current.set(key, { name: item.ingredientName, scope: view.scope, match: failure.match });
+      unknown.current.set(key, { rawQty: value, unit });
+      reads.current.set(key, { scope: view.scope, match: failure.match });
       if (after === "own") read(key);
       else away.current.add(key); // read when the chef is back
     } else if (after === "inactive" && failure) unknown.current.set(key, null); // nothing was written
