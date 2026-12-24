@@ -1,3 +1,2 @@
 # Gated suites that already failed when first run in CI. None had ever run there.
 # Delete the line in the pull request that fixes the suite. New suites are never added here to get a merge through.
-src/services/orderGuide.integration.test.ts # needs the preferred-supplier trigger that PR #279 adds

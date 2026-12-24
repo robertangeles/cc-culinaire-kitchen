@@ -4,7 +4,8 @@ export default defineConfig({
   test: {
     environment: "node",
     globals: true,
-    include: ["src/**/*.test.ts"],
+    globalSetup: ["./test/setup/preferredSupplierTrigger.ts"],
+    include: ["src/**/*.test.ts", "test/setup/*.test.ts"],
     // The integration suites share ONE Postgres with no per-test isolation
     // (they scope by seeded ids). Run test FILES sequentially so an admin-scoped
     // global mutation (e.g. reembedFailedMemories resets all 'failed' rows) can't
