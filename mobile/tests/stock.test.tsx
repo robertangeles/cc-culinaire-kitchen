@@ -148,6 +148,30 @@ describe("item lookup", () => {
     expect(names()).toEqual(["Basil", "Gin"]);
   });
 
+  it("shows only the low or only the critical items, and recovers from an empty level without offering a new item", async () => {
+    await makeStoreRoom({ items: [item({ ingredientName: "Flour", currentQty: 4, parLevel: null, orgParLevel: 10 }), item({ ingredientId: "i4", ingredientName: "Sugar", currentQty: 9, parLevel: 10 })] });
+    render(<Items />);
+    const names = () => screen.queryAllByRole("button", { name: /, on hand / }).map((b) => b.getAttribute("aria-label")?.split(",")[0]);
+    openFilters();
+    fireEvent.click(screen.getByRole("tab", { name: "Low stock" }));
+    expect(names()).toEqual(["Flour"]);
+    expect(screen.getByRole("button", { name: "Low only" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Critical stock" }));
+    expect(screen.getByRole("button", { name: "Critical only" })).toBeTruthy();
+    expect(screen.getByText("No critical stock items to show, but the catalogue has items.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Not in the catalogue? Ask for it" })).toBeNull();
+    press("Show all matches (Default)");
+    expect(names()).toEqual(["Flour", "Sugar"]);
+    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+  });
+
+  it("offers no level to someone who may not see quantities", async () => {
+    await makeStoreRoom({ canSeeQty: false, items });
+    render(<Items />);
+    openFilters();
+    expect(screen.queryByRole("tab", { name: /stock$/ })).toBeNull();
+  });
+
   it("narrows lookup by category offline, keeps the query on reset, and discloses no hidden quantity", async () => {
     await makeStoreRoom({ canSeeQty: false, items, catalogue: [...catalogue, { ingredientId: "i4", ingredientName: "Basil", baseUnit: "bunch", ingredientCategory: "produce" }], readsFail: new ApiError("network") });
     render(<Items />);
@@ -231,8 +255,9 @@ describe("item lookup", () => {
     render(<Items />);
     openFilters();
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((t) => t.getAttribute("aria-label")).slice(0, 4)).toEqual(["Default", "Used here", "Not used here", "All categories"]);
-    expect(tabs).toHaveLength(3 + 14 + 2);
+    // The three stock levels come first.
+    expect(tabs.map((t) => t.getAttribute("aria-label")).slice(3, 7)).toEqual(["Default", "Used here", "Not used here", "All categories"]);
+    expect(tabs).toHaveLength(3 + 3 + 14 + 2);
     const row = screen.getByRole("tab", { name: "All categories" }).parentElement!;
     // One row (a single tablist holds every category), set apart from the use selector by its own scroller.
     expect(row.contains(screen.getByRole("tab", { name: "Cat 12" }))).toBe(true);
