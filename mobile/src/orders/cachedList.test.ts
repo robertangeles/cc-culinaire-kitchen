@@ -1,7 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
+import type { OrderSummary } from "@culinaire/shared/schemas/purchasing";
+import type { AuthUser } from "../api/auth";
 import type { KvStore } from "../storage/kv";
 import { ApiError } from "../api/client";
 import { createCachedList } from "./cachedList";
+import { createOrders } from "./orders";
+import type { OrdersApi } from "./ordersApi";
+import { FILTERS } from "./orderView";
 
 type Row = { id: string };
 const memoryKv = (): KvStore & { data: Map<string, string> } => {
@@ -193,5 +198,25 @@ describe("a refused list is shown to nobody", () => {
     const later = of("a", down);
     await later.refresh();
     expect(later.getSnapshot()).toMatchObject({ phase: "ready", items: rows("a") });
+  });
+
+  it("hides every order filter and Approvals from someone removed from the organisation (400, code FORBIDDEN)", async () => {
+    const kv = memoryKv();
+    const list = vi.fn(async (): Promise<OrderSummary[]> => [{ poId: "p1" } as OrderSummary]);
+    const user = { userId: 1, roles: [], permissions: [] } as unknown as AuthUser;
+    const orders = createOrders({ api: { list } as unknown as OrdersApi, kv, user, locationId: "l1", now: () => "2026-11-25T08:00:00Z" });
+    const all = [...FILTERS.map((f) => orders.list(f.label)), orders.approvals];
+    for (const one of all) await one.refresh();
+    expect(kv.data.size).toBe(all.length);
+
+    list.mockRejectedValueOnce(new ApiError("bad_request", "You are not a member of any organisation", 400, undefined, "FORBIDDEN"));
+    await all[0]!.refresh();
+    const nothing = () => all.forEach((one) => expect(one.getSnapshot()).toMatchObject({ phase: "error", items: [] }));
+    nothing();
+    expect(kv.data.size).toBe(0);
+
+    list.mockImplementation(down);
+    for (const one of all) await one.refresh();
+    nothing();
   });
 });

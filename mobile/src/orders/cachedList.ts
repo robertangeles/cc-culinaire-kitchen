@@ -31,7 +31,8 @@ export interface CachedListDeps<T> {
 }
 
 const unreachable = (err: unknown) => err instanceof ApiError && (err.code === "network" || err.code === "timeout" || err.code === "server");
-const denied = (err: unknown) => err instanceof ApiError && (err.code === "unauthorized" || err.code === "forbidden");
+// Someone removed from the organisation is told so with a 400 and the code FORBIDDEN, not with a 403.
+const denied = (err: unknown) => err instanceof ApiError && (err.code === "unauthorized" || err.code === "forbidden" || err.hasCode("FORBIDDEN"));
 
 /** What the server has refused, for as long as the app runs: it outlives the lists, which are remade when permissions change. */
 type Refused = { count: number; barred: Set<string>; lists: Set<(why: string) => void> };
