@@ -802,6 +802,91 @@ describe("a draft does not outlive its stock take or claim", () => {
     alert.mockRestore();
   });
 
+  /** A Gin draft, ready to go through "Checking" to a new stock take. `moves` logs the text each focus request lands on. */
+  async function focusWatch(os: "android" | "ios" | "web") {
+    const { AccessibilityInfo, Alert, Platform } = await import("react-native");
+    const native = AccessibilityInfo as unknown as { sendAccessibilityEvent?: unknown };
+    const before = [Platform.OS, native.sendAccessibilityEvent] as const;
+    const moves: string[] = [];
+    Platform.OS = os;
+    native.sendAccessibilityEvent = (node: HTMLElement) => void moves.push(node.textContent ?? "");
+    const log = (e: FocusEvent) => void (os === "web" && (e.target as HTMLElement).tabIndex === -1 && moves.push((e.target as HTMLElement).textContent ?? ""));
+    document.addEventListener("focusin", log);
+    const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+    const h = await ginDraft();
+    const real = h.counts.getSnapshot;
+    let fake: ReturnType<typeof real> | null = null;
+    h.counts.getSnapshot = () => fake ?? real();
+    const checking = async () => {
+      fake = { ...real(), session: null, phase: "loading", claims: {}, sheets: [] };
+      await act(() => h.publish("S1"));
+    };
+    const confirm = async () => {
+      await act(() => h.publish("S2")); // the store moves while the screen still reads "Checking"
+      fake = null;
+      await act(() => h.publish("S2"));
+    };
+    const done = () => {
+      [Platform.OS, native.sendAccessibilityEvent] = before;
+      document.removeEventListener("focusin", log);
+      alert.mockRestore();
+    };
+    return { ...h, alert, moves, checking, confirm, done };
+  }
+  const CHECKING = "Checking the stock takeGo to areas to continue.";
+  const CONFIRMED = "A new stock take is openThe number you typed for Gin was not saved.Go to areas to continue.";
+  const comeBack = () => act(async () => ((screenFocus.current = true), returnToScreen()));
+
+  it.each(["android", "ios", "web"] as const)("%s: focus moves once to Checking and once to the confirmed text", async (os) => {
+    const h = await focusWatch(os);
+    await h.checking();
+    const back = screen.getByRole("button", { name: "Back to areas" });
+    back.focus();
+    await h.confirm();
+    expect(h.moves).toEqual([CHECKING, CONFIRMED]);
+    const group = screen.getByText("A new stock take is open").parentElement!;
+    if (os === "web") expect(document.activeElement).toBe(group);
+    expect(group.nextElementSibling).toBe(back);
+    back.focus();
+    await act(() => h.publish("S2"));
+    await comeBack();
+    expect(h.moves).toHaveLength(2);
+    if (os === "web") expect(document.activeElement).toBe(back);
+    expect(h.announce).not.toHaveBeenCalled();
+    h.noDigits();
+    h.done();
+  });
+
+  it("confirmed while out of view: focus waits for the return", async () => {
+    const h = await focusWatch("android");
+    await h.checking();
+    screenFocus.current = false;
+    await h.confirm();
+    expect(h.moves).toEqual([CHECKING]);
+    await comeBack();
+    await comeBack();
+    expect(h.moves).toEqual([CHECKING, CONFIRMED]);
+    expect(h.announce).not.toHaveBeenCalled();
+    h.done();
+  });
+
+  it.each([["Keep typing", false], ["Keep", true]] as const)("confirmed behind the %s prompt: focus moves again when it closes", async (_, removedItem) => {
+    const h = await focusWatch("android");
+    if (removedItem) {
+      h.api.countSheets.mockResolvedValue([{ ...barSheet, items: [barSheet.items[0]] }]);
+      await act(() => h.counts.refresh());
+      key("Discard 42 L and review Bar");
+    } else key("Previous");
+    h.announce.mockClear();
+    await h.checking();
+    await h.confirm();
+    h.moves.length = 0;
+    await act(async () => (h.alert.mock.calls[0][2] as Array<{ onPress: () => void }>)[0].onPress());
+    expect(h.moves).toEqual([CONFIRMED]);
+    expect(h.announce).not.toHaveBeenCalled();
+    h.done();
+  });
+
   /** A Gin draft again, recording the text of every committed frame. */
   async function watched() {
     const h = await ginDraft();
