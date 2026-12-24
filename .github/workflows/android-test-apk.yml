@@ -1,16 +1,21 @@
 name: Android test APK
 
-# Compile check: builds a standalone release APK of the phone app. No EAS account, no secrets.
-# The server is fixed to a host that cannot resolve. A real candidate is built by a private route.
+# Builds a standalone release APK of the phone app. No EAS account, no secrets.
+# A pull request run is a compile check against a host that cannot resolve, and uploads nothing.
+# A manual run takes the server address and uploads the APK as an artifact for testers.
+# This repository is public, so any signed-in GitHub user can download that artifact. It holds no secret.
 # The APK is signed with the Expo template's debug key, so it is for testing only and never for a store.
-# It is not uploaded anywhere yet: this repository is public, and an artifact would be downloadable
-# by any signed-in GitHub user.
 
 on:
   pull_request:
     paths:
       - .github/workflows/android-test-apk.yml
   workflow_dispatch:
+    inputs:
+      api_url:
+        description: HTTPS address of the server the app talks to
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -46,15 +51,14 @@ jobs:
         working-directory: mobile
         run: npx --no-install expo prebuild --platform android --no-install
 
-      # The API is fixed to https://api.invalid. That host cannot resolve, so this build can never reach live data.
-      # It is set here, in parts, because GitHub logs env values and script text. The last line fails the build
-      # if the app bundle does not hold the address, and prints nothing.
+      # A pull request has no input, so it gets https://api.invalid and can never reach live data.
+      # The last line fails the build if the app bundle does not hold the address.
       - name: Build the release APK
         working-directory: mobile/android
+        env:
+          EXPO_PUBLIC_API_URL: ${{ inputs.api_url || 'https://api.invalid' }}
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
-          EXPO_PUBLIC_API_URL="$(printf '%s://%s.%s' https api invalid)"
-          export EXPO_PUBLIC_API_URL
           ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
           unzip -p app/build/outputs/apk/release/app-release.apk assets/index.android.bundle | grep -qaF "$EXPO_PUBLIC_API_URL"
 
@@ -66,3 +70,12 @@ jobs:
           "$JAVA_HOME_17_X64/bin/java" -version
           ls -l "$apk"
           sha256sum "$apk"
+
+      - name: Upload the APK
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: culinaire-kitchen-android
+          path: mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
