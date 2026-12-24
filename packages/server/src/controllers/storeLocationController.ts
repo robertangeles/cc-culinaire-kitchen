@@ -10,6 +10,7 @@ import { z } from "zod";
 import {
   createStoreLocation,
   getStoreLocation,
+  getStoreLocationOwner,
   updateStoreLocation,
   deactivateStoreLocation,
   joinStoreLocation,
@@ -104,7 +105,7 @@ async function requireOrgAdminForLocation(
   storeLocationId: string,
   res: Response
 ): Promise<boolean> {
-  const location = await getStoreLocation(storeLocationId);
+  const location = await getStoreLocationOwner(storeLocationId);
   if (!location) {
     res.status(404).json({ error: "Store location not found." });
     return false;

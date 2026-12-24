@@ -59,6 +59,15 @@ export interface StockStoreDeps {
 
 type Saved = Pick<StockSnapshot, "dashboard" | "items" | "areas" | "assignments" | "savedAt">;
 
+/** A copy saved while this person could see quantities and value, read after that was taken away. */
+function withoutQuantities({ dashboard, items, ...rest }: Saved): Saved {
+  return {
+    ...rest,
+    items: items.map((i) => ({ ...i, currentQty: undefined })),
+    dashboard: dashboard && { ...dashboard, stockLevels: dashboard.stockLevels.map((l) => ({ ...l, currentQty: undefined })), stockSummary: { ...dashboard.stockSummary, stockValue: undefined, valueByCategory: undefined } },
+  };
+}
+
 /** The server's limits (`RequestItemSchema`), checked so a request it would refuse is not queued. */
 const MAX_NAME = 200;
 const MAX_UNIT = 20;
@@ -107,6 +116,8 @@ export function createStockStore({ api, catalogue, kv, outbox, userId, locationI
   const unsubscribe = outbox.subscribe(() => void rebuildRequests());
 
   const store = {
+    /** The current `inventory:cost` grant: a new store is made when it changes. */
+    canSeeQty,
     getSnapshot: () => snapshot,
     subscribe(l: () => void) {
       listeners.add(l);
@@ -123,7 +134,8 @@ export function createStockStore({ api, catalogue, kv, outbox, userId, locationI
         set({ phase: "ready", offline: false, error: undefined, ...saved, items: withCatalogue(items, await catalogue.items()) });
       } catch (err) {
         if (isOffline(err)) {
-          const saved = JSON.parse((await kv.get(savedKey)) ?? "null") as Saved | null;
+          const kept = JSON.parse((await kv.get(savedKey)) ?? "null") as Saved | null;
+          const saved = kept && !canSeeQty ? withoutQuantities(kept) : kept;
           set({ phase: "ready", offline: true, error: undefined, ...(saved ?? {}), items: withCatalogue(saved?.items ?? [], await catalogue.items()) });
         } else {
           set({ phase: "error", error: err instanceof ApiError ? err.message : "Something went wrong. Try again." });
