@@ -28,14 +28,16 @@ window.start = async () => {
 const fakes = {
   "expo-router": `export const useRouter = () => ({ push() {}, back() {} });`,
   "react-native-safe-area-context": `export { View as SafeAreaView } from "react-native-web";`,
-  StockProvider: `import { useSyncExternalStore } from "react"; export const useStock = () => ({ snap: useSyncExternalStore(window.store.subscribe, window.store.getSnapshot) });`,
+  // The theme choice reads the device store (SQLite). Nothing is saved, so the default theme renders.
+  kv: `export const sqliteKv = { get: async () => null, set: async () => {}, delete: async () => {} };`,
+  StockProvider: `import { useSyncExternalStore } from "react"; export const useStock = () => ({ store: window.store, snap: useSyncExternalStore(window.store.subscribe, window.store.getSnapshot) });`,
 };
 const cwd = new URL("..", import.meta.url).pathname;
 const bundle = (await build({
   absWorkingDir: cwd, stdin: { contents: entry, resolveDir: cwd, loader: "tsx" }, bundle: true, write: false, jsx: "automatic",
   alias: { "react-native": "react-native-web" }, define: { "process.env.NODE_ENV": '"production"', __DEV__: "false" },
   plugins: [{ name: "fakes", setup(b) {
-    b.onResolve({ filter: /^(expo-router|react-native-safe-area-context)$|\/StockProvider$/ }, (a) => ({ path: a.path.split("/").pop(), namespace: "fake" }));
+    b.onResolve({ filter: /^(expo-router|react-native-safe-area-context)$|\/(StockProvider|storage\/kv)$/ }, (a) => ({ path: a.path.split("/").pop(), namespace: "fake" }));
     b.onLoad({ filter: /.*/, namespace: "fake" }, (a) => ({ contents: fakes[a.path], resolveDir: cwd }));
   } }],
 })).outputFiles[0].text;
