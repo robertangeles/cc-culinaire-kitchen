@@ -339,7 +339,7 @@ The Stock tab is shown to `inventory:count` holders (the key on the dashboard, t
 - **Look up an item**: with nothing typed, the items used here, A to Z (`GET /locations/:locId/ingredients`, which lists only items active at the location); typed, the whole catalogue (the same
   download the picker keeps, `catalogue.<user>`; an item not used here has no quantity here, a dash). An item's page shows its
   store-room stock here against par, the server's low or critical flag, the areas it is kept in (`/storage-areas/assignments`), its supplier and, for `inventory:manage` holders, its stock at every location
-  (`GET /ingredients/:id/stock-levels`, online only).
+  (`GET /ingredients/:id/stock-levels`, online only). Filters offers Low (75% of par or less) and Critical (25% or less) to `inventory:cost` holders: the location's par, else the organisation's.
 - **Ask for a new item** (`catalog.request`, phone-made `requestId`, `POST /catalog-requests`): name (required, up to 200), type and category (the web's lists, `CATEGORIES` and `ITEM_TYPES` from
   `@culinaire/shared`), unit, how many are on hand. **My requests** is the server's list of this person's requests (`GET /catalog-requests/mine`, the newest 50, read whenever the screen comes into view)
   with HQ's outcome (Sent for review, Added to the catalogue, Not added with HQ's reason), and laid over it the requests still on this phone (waiting, refused, discarded).

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { LocationDashboard, LocationItem } from "@culinaire/shared/schemas/storeRoom";
+import { LocationItemSchema, type LocationDashboard, type LocationItem } from "@culinaire/shared/schemas/storeRoom";
 import { alertLists, areasOf, categoryChoices, categoryLabel, findItems, itemTypeChoices, money, qtyText, valueRows, type UseFilter } from "./stockView";
 
 const item = (over: Partial<LocationItem> = {}): LocationItem => ({ ingredientId: "i1", ingredientName: "Salt", ingredientCategory: "dry_goods", itemType: "KITCHEN_INGREDIENT", baseUnit: "kg", parLevel: 10, activeInd: true, currentQty: 2, lastCountedDttm: null, supplierName: null, ...over });
@@ -83,6 +83,23 @@ describe("item lookup", () => {
     expect(findItems(many, "lime")).toHaveLength(50);
     expect(findItems(many, "lime").map((i) => i.ingredientId)).not.toContain("t");
     expect(findItems(many, "lime", "default", "", "FOH_CONSUMABLE").map((i) => i.ingredientId)).toEqual(["t"]);
+  });
+
+  it("narrows to low (75% of par or less) or critical (25% or less) before the 50 limit, on the location's par else the organisation's", () => {
+    const at = (ingredientId: string, currentQty: number | null | undefined, over: Partial<LocationItem> = {}) => item({ ingredientId, ingredientName: ingredientId, currentQty, parLevel: null, orgParLevel: 10.4, ...over });
+    const rows = [at("a", 2.599), at("b", 2.6), at("c", 2.601), at("d", 7.8), at("e", 7.801), at("venue-first", 4, { parLevel: 4 }), at("venue-zero", 0, { parLevel: 0 }), at("no-par", 0, { orgParLevel: undefined }), at("no-row", null), at("hidden", undefined), at("not-here", 0, { activeInd: false })];
+    const ids = (level: "low" | "critical") => findItems(rows, "", "default", "", "", level).map((i) => i.ingredientId);
+    expect(ids("low")).toEqual(["a", "b", "c", "d"]);
+    expect(ids("critical")).toEqual(["a", "b"]);
+    expect(findItems([at("edge", 7.65, { orgParLevel: 10.2 })], "", "default", "", "", "low")).toHaveLength(1);
+    const many = [...Array.from({ length: 55 }, (_, n) => at(`Lime ${n}`, 10)), at("Old lime", 1)];
+    expect(findItems(many, "lime", "default", "", "", "critical").map((i) => i.ingredientId)).toEqual(["Old lime"]);
+  });
+
+  it("reads the organisation's par from the server, and a copy saved without one", () => {
+    const row = { ingredientId: "i1", ingredientName: "Flour" };
+    expect(LocationItemSchema.parse({ ...row, orgParLevel: "10" }).orgParLevel).toBe(10);
+    expect(LocationItemSchema.parse(row).orgParLevel).toBeUndefined();
   });
 
   it("names the areas an item is kept in, in the venue's order", () => {
