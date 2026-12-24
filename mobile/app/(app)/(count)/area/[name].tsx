@@ -188,12 +188,18 @@ export default function AreaCount() {
     setEntry("");
     setMessage(null);
   }
+  // The recovery text focus last moved to. A closed prompt clears it, so focus moves again with the prompt gone.
+  const focused = useRef("");
+  const closed = (action: () => void) => () => {
+    focused.current = "";
+    guard(action)();
+  };
   const leave = (action: () => void) =>
     guard(() => {
       if (!unsaved) return action();
       Alert.alert("Discard the number you typed?", "It has not been saved.", [
-        { text: "Keep typing", style: "cancel", onPress: guard(() => {}) },
-        { text: "Discard", style: "destructive", onPress: guard(action) },
+        { text: "Keep typing", style: "cancel", onPress: closed(() => {}) },
+        { text: "Discard", style: "destructive", onPress: closed(action) },
       ]);
     })();
   const offline = snap.offline ? (
@@ -205,9 +211,17 @@ export default function AreaCount() {
     if (gone && ownerState() === "own") AccessibilityInfo.announceForAccessibility(lost ? `${gone}. ${lost} was not saved.` : gone);
   }, [gone]);
   const recovery = useRef<ComponentRef<typeof View>>(null);
-  useEffect(() => {
-    if (stale && Platform.OS !== "web" && recovery.current) AccessibilityInfo.sendAccessibilityEvent(recovery.current, "focus");
-  }, [stale]);
+  const ended = !snap.session && snap.phase === "none" && !snap.offline;
+  const checking = !left.current && !snap.session && !ended;
+  // Once for "Checking" and once for the confirmed text. A screen out of view waits until it is back.
+  const moveFocus = () => {
+    const text = !stale ? "" : checking ? "checking" : "confirmed";
+    if (!text || focused.current === text || !recovery.current || !navigation.isFocused()) return;
+    focused.current = text;
+    if (Platform.OS === "web") recovery.current.focus();
+    else AccessibilityInfo.sendAccessibilityEvent(recovery.current, "focus");
+  };
+  useEffect(moveFocus);
   // A Save that succeeded out of view moves on when the chef is back, from the sheet as it is then.
   const saved = useRef<Extract<Editor, { mode: "count" }> | null>(null);
   /** Reads what the phone holds for that Save. Only the latest read, landing on the card's owner, counts. */
@@ -247,6 +261,7 @@ export default function AreaCount() {
   });
   const onReturn = useRef(() => {});
   onReturn.current = () => {
+    moveFocus();
     if (reads.current.size > 0) {
       const now = ownerState();
       if (now === "own") [...reads.current.keys()].forEach(read);
@@ -264,9 +279,8 @@ export default function AreaCount() {
 
   // Ahead of every other view: nothing from the old card, no digits and no retry.
   if (stale) {
-    const { session, claims, phase, offline: cut } = snap;
+    const { session, claims, offline: cut } = snap;
     const other = left.current;
-    const ended = !session && phase === "none" && !cut;
     const areas = "Go to areas to continue.";
     const [title, next] = other ? ["Counting has changed", areas]
       : !session
@@ -298,8 +312,8 @@ export default function AreaCount() {
     // No digits or name in the prompt: it can outlive the scope they were typed in.
     const confirm = guard(() =>
       Alert.alert("Discard the number you typed?", "It has not been saved.", [
-        { text: "Keep", style: "cancel", onPress: guard(() => {}) },
-        { text: "Discard", style: "destructive", onPress: exit },
+        { text: "Keep", style: "cancel", onPress: closed(() => {}) },
+        { text: "Discard", style: "destructive", onPress: closed(exit) },
       ]));
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
