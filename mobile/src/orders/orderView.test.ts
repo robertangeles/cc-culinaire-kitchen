@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { DiscrepancySchema, OrderDetailSchema, OrderLineSchema, OrderSummarySchema, type Discrepancy, type OrderLine, type OrderSummary } from "@culinaire/shared/schemas/purchasing";
+import { DiscrepancySchema, OrderDetailSchema, OrderItemSchema, OrderLineSchema, OrderSummarySchema, type Discrepancy, type OrderLine, type OrderSummary } from "@culinaire/shared/schemas/purchasing";
 import { ApiError } from "../api/client";
 import type { AuthUser } from "../api/auth";
 import { SuggestionLineSchema, SupplierSchema } from "@culinaire/shared/schemas/purchasing";
-import { byWait, calendarDay, creditAmount, dialable, discrepancyText, FILTERS, lineFacts, money, orderActions, orderFailure, orderRights, receipt, statusLabel, stockAgainstPar, suggestedOrder, supplierFacts, waiting } from "./orderView";
+import { byWait, calendarDay, creditAmount, dialable, discrepancyText, FILTERS, lineFacts, lineStock, money, orderActions, orderFailure, orderRights, receipt, statusLabel, stockAgainstPar, suggestedOrder, supplierFacts, waiting } from "./orderView";
 
 const NOW = Date.parse("2026-11-25T12:00:00Z");
 const person = (permissions: string[], roles: string[] = []): AuthUser => ({ userId: 1, userName: "A", userEmail: "a@x.test", mfaEnabled: false, roles, permissions });
@@ -113,6 +113,40 @@ describe("what an order says", () => {
     expect(lineFacts(line())).toEqual({ ordered: "2 bag", received: null, price: "$17.50 per bag", paid: null, status: null });
     expect(lineFacts(line({ receivedQty: "1.5", actualUnitCost: "18", lineStatus: "SHORT" }))).toMatchObject({ received: "1.5 received", paid: { text: "paid $18.00", up: true }, status: "Short" });
     expect(lineFacts(line({ actualUnitCost: "17.5000" })).paid).toBeNull();
+  });
+
+  it("shows stock and par on a line from its own location, keeping a zero and leaving out a missing figure", () => {
+    const at = (over: object, locationId = "L1") => ({ locationId, items: [OrderItemSchema.parse({ ingredientId: "i0", ingredientName: "Rice", baseUnit: "kg", currentQty: 99, parLevel: 99 }), OrderItemSchema.parse({ ingredientId: "i1", ingredientName: "Flour", baseUnit: "kg", purchaseUnit: "bag", ...over })] });
+    const kg = line({ orderedUnit: "kg" });
+    expect(lineStock(kg, "L1", at({ currentQty: "3.25", parLevel: "10" }))).toBe("In stock 3.25 kg, par 10 kg");
+    expect(lineStock(kg, "L1", at({ currentQty: 0, parLevel: 10 }))).toBe("In stock 0 kg, par 10 kg");
+    expect(lineStock(kg, "L1", at({ currentQty: 3.25, parLevel: 0 }))).toBe("In stock 3.25 kg, par 0 kg");
+    expect(lineStock(kg, "L1", at({ currentQty: 0, parLevel: 0 }))).toBe("In stock 0 kg, par 0 kg");
+    expect(lineStock(kg, "L1", at({ currentQty: null, parLevel: 10 }))).toBe("Par 10 kg");
+    expect(lineStock(kg, "L1", at({ currentQty: 3.25 }))).toBe("In stock 3.25 kg");
+    expect(lineStock(kg, "L1", at({}))).toBeNull();
+    // Ordered by the package: the figures stay in the kitchen unit.
+    expect(lineStock(line(), "L1", at({ currentQty: 4 }))).toBe("In stock 4 kg");
+  });
+
+  // The web's rule (PurchaseOrderList.tsx): the venue's par, else the organisation's.
+  it("shows the organisation par only where the venue has set none", () => {
+    const at = (over: object) => ({ locationId: "L1", items: [OrderItemSchema.parse({ ingredientId: "i1", ingredientName: "Flour", baseUnit: "kg", currentQty: 4, orgParLevel: "25", ...over })] });
+    const kg = line({ orderedUnit: "kg" });
+    expect(lineStock(kg, "L1", at({ parLevel: null }))).toBe("In stock 4 kg, par 25 kg");
+    expect(lineStock(kg, "L1", at({ parLevel: 0 }))).toBe("In stock 4 kg, par 0 kg");
+    expect(lineStock(kg, "L1", at({ parLevel: 12 }))).toBe("In stock 4 kg, par 12 kg");
+    expect(lineStock(kg, "L1", at({ currentQty: null }))).toBe("Par 25 kg");
+    expect(lineStock(kg, "L2", at({}))).toBeNull();
+  });
+
+  it("shows no stock from another location, for another ingredient or in an unrelated unit", () => {
+    const items = [OrderItemSchema.parse({ ingredientId: "i1", ingredientName: "Flour", baseUnit: "L", purchaseUnit: "tub", currentQty: 91, parLevel: 99 })];
+    expect(lineStock(line({ orderedUnit: "L" }), "L1", { locationId: "L2", items })).toBeNull();
+    expect(lineStock(line({ orderedUnit: "L" }), "L1", null)).toBeNull();
+    expect(lineStock(line({ ingredientId: "i9", orderedUnit: "L" }), "L1", { locationId: "L1", items })).toBeNull();
+    expect(lineStock(line({ orderedUnit: "kg" }), "L1", { locationId: "L1", items })).toBeNull();
+    expect(lineStock(line({ orderedUnit: "" }), "L1", { locationId: "L1", items })).toBeNull();
   });
 
   it("says who signed for the delivery", () => {

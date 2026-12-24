@@ -7,7 +7,7 @@ vi.mock("stripe", () => {
       super(code);
     }
   }
-  const Stripe: any = vi.fn().mockImplementation(() => ({ customers: { del } }));
+  const Stripe: any = vi.fn().mockImplementation(function () { return { customers: { del } }; });
   Stripe.errors = { StripeInvalidRequestError };
   return { default: Stripe };
 });

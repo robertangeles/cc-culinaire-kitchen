@@ -1,6 +1,6 @@
 import { AppNotificationListSchema, UnreadCountSchema, type AppNotification } from "@culinaire/shared/schemas/notifications";
 import { PushPreferencesSchema, type PushPreferences, type PushPreferencesUpdate } from "@culinaire/shared/schemas/push";
-import type { ApiClient, TokenStore } from "../api/client";
+import type { ApiClient, SignInStore, TokenStore } from "../api/client";
 
 /** The in-app list (the web bell's routes, every signed-in person) and this device's push token and settings. */
 export function createNotificationsApi(client: ApiClient, tokenStore: TokenStore) {
@@ -20,13 +20,13 @@ export function createNotificationsApi(client: ApiClient, tokenStore: TokenStore
     },
 
     /** The refresh token goes with it, so the server ties the token to this sign-in and drops it when the sign-in ends. */
-    async registerDevice(deviceToken: string, platform: "android" | "ios"): Promise<void> {
+    async registerDevice(deviceToken: string, platform: "android" | "ios", isCurrent = (tokenStore as Partial<SignInStore>).lease?.()): Promise<void> {
       const tokens = await tokenStore.load();
-      await client.request("POST", "/api/notifications/register-device", { body: { deviceToken, platform, refreshToken: tokens?.refreshToken } });
+      await client.request("POST", "/api/notifications/register-device", { body: { deviceToken, platform, refreshToken: tokens?.refreshToken }, isCurrent });
     },
 
-    async unregisterDevice(deviceToken: string, timeoutMs?: number): Promise<void> {
-      await client.request("POST", "/api/notifications/unregister-device", { body: { deviceToken }, timeoutMs });
+    async unregisterDevice(deviceToken: string, timeoutMs?: number, departing?: () => boolean, isCurrent?: () => boolean): Promise<void> {
+      await client.request("POST", "/api/notifications/unregister-device", { body: { deviceToken }, timeoutMs, departing, isCurrent });
     },
 
     preferences(): Promise<PushPreferences> {

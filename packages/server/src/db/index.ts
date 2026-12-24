@@ -10,6 +10,8 @@
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "./schema.js";
+// Installs the sanitised database error before any query can run.
+import "./databaseError.js";
 import { isProductionProcess } from "../utils/envShim.js";
 
 /** Singleton Drizzle instance; initialized on first call to {@link getDb}. */

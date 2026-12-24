@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import type { LocationDashboard, LocationItem } from "@culinaire/shared/schemas/storeRoom";
-import { alertLists, areasOf, categoryChoices, categoryLabel, findItems, money, qtyText, valueRows, type UseFilter } from "./stockView";
+import { LocationItemSchema, type LocationDashboard, type LocationItem } from "@culinaire/shared/schemas/storeRoom";
+import { alertLists, areasOf, categoryChoices, categoryLabel, findItems, itemTypeChoices, money, qtyText, valueRows, type UseFilter } from "./stockView";
 
 const item = (over: Partial<LocationItem> = {}): LocationItem => ({ ingredientId: "i1", ingredientName: "Salt", ingredientCategory: "dry_goods", itemType: "KITCHEN_INGREDIENT", baseUnit: "kg", parLevel: 10, activeInd: true, currentQty: 2, lastCountedDttm: null, supplierName: null, ...over });
 const dashboard = (over: Partial<LocationDashboard["stockSummary"]> = {}): LocationDashboard => ({
@@ -68,6 +68,38 @@ describe("item lookup", () => {
     const many = [...Array.from({ length: 55 }, (_, n) => item({ ingredientId: `p${n}`, ingredientName: `Lime ${n}`, ingredientCategory: "produce" })), item({ ingredientId: "d1", ingredientName: "Dried lime" })];
     expect(findItems(many, "lime")).toHaveLength(50);
     expect(findItems(many, "lime", "default", "dry_goods").map((i) => i.ingredientName)).toEqual(["Dried lime"]);
+  });
+
+  it("narrows by item type before ranking and the 50 limit, keeps blank types under all types, and combines with the other filters", () => {
+    const mix = [item({ ingredientId: "k", ingredientName: "Lime mix" }), item({ ingredientId: "f", ingredientName: "Lime cups", itemType: "FOH_CONSUMABLE" }), item({ ingredientId: "x", ingredientName: "Lime peel", itemType: "" }), item({ ingredientId: "n", ingredientName: "Lime wedge", itemType: undefined as unknown as string }), item({ ingredientId: "o", ingredientName: "Lime tray", itemType: "FOH_CONSUMABLE", ingredientCategory: "produce", activeInd: false })];
+    const ids = (query: string, use: UseFilter, category: string, type: string) => findItems(mix, query, use, category, type).map((i) => i.ingredientId).sort();
+    expect(itemTypeChoices(mix)).toEqual([{ value: "FOH_CONSUMABLE", label: "FOH Consumable" }, { value: "KITCHEN_INGREDIENT", label: "Kitchen Ingredient" }]);
+    expect(ids("lime", "default", "", "")).toEqual(["f", "k", "n", "o", "x"]);
+    expect(ids("lime", "default", "", "FOH_CONSUMABLE")).toEqual(["f", "o"]);
+    expect(ids("lime", "default", "", "KITCHEN_INGREDIENT")).toEqual(["k"]);
+    expect(ids("lime", "not-here", "produce", "FOH_CONSUMABLE")).toEqual(["o"]);
+    expect(ids("lime", "here", "produce", "FOH_CONSUMABLE")).toEqual([]);
+    const many = [...Array.from({ length: 55 }, (_, n) => item({ ingredientId: `m${n}`, ingredientName: `Lime mix ${n}` })), item({ ingredientId: "t", ingredientName: "Lime drink cups", itemType: "FOH_CONSUMABLE" })];
+    expect(findItems(many, "lime")).toHaveLength(50);
+    expect(findItems(many, "lime").map((i) => i.ingredientId)).not.toContain("t");
+    expect(findItems(many, "lime", "default", "", "FOH_CONSUMABLE").map((i) => i.ingredientId)).toEqual(["t"]);
+  });
+
+  it("narrows to low (75% of par or less) or critical (25% or less) before the 50 limit, on the location's par else the organisation's", () => {
+    const at = (ingredientId: string, currentQty: number | null | undefined, over: Partial<LocationItem> = {}) => item({ ingredientId, ingredientName: ingredientId, currentQty, parLevel: null, orgParLevel: 10.4, ...over });
+    const rows = [at("a", 2.599), at("b", 2.6), at("c", 2.601), at("d", 7.8), at("e", 7.801), at("venue-first", 4, { parLevel: 4 }), at("venue-zero", 0, { parLevel: 0 }), at("no-par", 0, { orgParLevel: undefined }), at("no-row", null), at("hidden", undefined), at("not-here", 0, { activeInd: false })];
+    const ids = (level: "low" | "critical") => findItems(rows, "", "default", "", "", level).map((i) => i.ingredientId);
+    expect(ids("low")).toEqual(["a", "b", "c", "d"]);
+    expect(ids("critical")).toEqual(["a", "b"]);
+    expect(findItems([at("edge", 7.65, { orgParLevel: 10.2 })], "", "default", "", "", "low")).toHaveLength(1);
+    const many = [...Array.from({ length: 55 }, (_, n) => at(`Lime ${n}`, 10)), at("Old lime", 1)];
+    expect(findItems(many, "lime", "default", "", "", "critical").map((i) => i.ingredientId)).toEqual(["Old lime"]);
+  });
+
+  it("reads the organisation's par from the server, and a copy saved without one", () => {
+    const row = { ingredientId: "i1", ingredientName: "Flour" };
+    expect(LocationItemSchema.parse({ ...row, orgParLevel: "10" }).orgParLevel).toBe(10);
+    expect(LocationItemSchema.parse(row).orgParLevel).toBeUndefined();
   });
 
   it("names the areas an item is kept in, in the venue's order", () => {

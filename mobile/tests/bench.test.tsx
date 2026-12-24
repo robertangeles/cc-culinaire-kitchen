@@ -9,6 +9,8 @@ import type { LiveSocket } from "../src/bench/benchLive";
 import { BenchProvider } from "../src/bench/BenchProvider";
 import { DM_REFUSED } from "../src/bench/benchStore";
 import { routerMock, searchParams, sessionState } from "../testing/mocks";
+import { css, holdRow, rgb } from "../testing/held";
+import { palettes } from "../src/theme";
 
 vi.mock("../src/runtime/appContext", async () => {
   const { sessionState } = await import("../testing/mocks");
@@ -32,7 +34,7 @@ let handlers: Map<string, ((p: unknown) => void)[]>;
 let sent: [string, unknown][];
 let socket: LiveSocket;
 const arrive = (event: string, payload?: unknown) => act(async () => handlers.get(event)?.forEach((h) => h(payload)));
-const settle = (ms = 0) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+const settle = (ms = 0) => act(async () => { await (vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(ms) : new Promise((r) => setTimeout(r, ms))); });
 const connect = async () => {
   socket.connected = true;
   await arrive("connect");
@@ -91,6 +93,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -157,6 +160,7 @@ describe("a kitchen's channel", () => {
   });
 
   it("posts, shows it as sending, then as sent", async () => {
+    vi.useFakeTimers();
     await room();
     write("  Fish is in  ");
     press("Send");
@@ -164,9 +168,18 @@ describe("a kitchen's channel", () => {
     const { messageId } = sent.find(([e]) => e === "bench:message")![1] as { messageId: string };
     expect(screen.getByText("Sending…")).toBeTruthy();
     expect((screen.getByLabelText("Your message") as HTMLInputElement).value).toBe("");
-    await arrive("bench:message:new", msg(3, { messageId, userId: 7, userName: "Ana", messageBody: "Fish is in" }));
+    // The server stores the message before it broadcasts, so any read after the echo returns it.
+    const stored = msg(3, { messageId, userId: 7, userName: "Ana", messageBody: "Fish is in" });
+    rows = [...rows, stored];
+    await arrive("bench:message:new", stored);
     expect(screen.queryByText("Sending…")).toBeNull();
     expect(screen.getByText("Fish is in")).toBeTruthy();
+    // Fake timers hold the second read (2,500 ms) back until now, so it runs after the echo. The room is entered twice (open, connect), so it is scheduled twice.
+    const readsBeforeSecondRead = api.messages.mock.calls.length;
+    await settle(2_500);
+    expect(api.messages.mock.calls.length).toBeGreaterThan(readsBeforeSecondRead);
+    expect(screen.getAllByText("Fish is in")).toHaveLength(1);
+    expect(screen.queryByText("Sending…")).toBeNull();
   });
 
   it("without a connection says nothing is sent, and offers to try again only when it is back", async () => {
@@ -491,3 +504,44 @@ describe("blocked people and reports", () => {
   });
 });
 
+
+describe("held and open rooms (#5321)", () => {
+  const byName = (name: string) => screen.getByRole("button", { name });
+  const bars = () => screen.queryAllByTestId("open-bar");
+  /** react-native-web drops `accessibilityState`, so read what the row was given from React's own tree. */
+  type Fiber = { memoizedProps?: { accessibilityState?: { selected?: boolean } }; return: Fiber };
+  const selected = (el: HTMLElement) => {
+    let fiber = (el as unknown as Record<string, Fiber>)[Object.keys(el).find((k) => k.startsWith("__reactFiber"))!];
+    while (!fiber.memoizedProps?.accessibilityState) fiber = fiber.return;
+    return fiber.memoizedProps.accessibilityState.selected;
+  };
+
+  it("held rooms and links draw the outline; a DM with no photo keeps its initial's look; nothing selected has no bar", async () => {
+    await show(<Bench />);
+    expect(bars()).toEqual([]);
+    const dm = byName("Cy");
+    const avatar = screen.getByLabelText("No profile picture");
+    const look = () => [avatar, ...avatar.querySelectorAll("*")].map((el) => [css(el).backgroundColor, css(el).color]);
+    const idle = look();
+    expect(avatar.textContent).toBe("C");
+    await holdRow(dm, () => expect(look()).toEqual(idle));
+    await holdRow(byName("Main Kitchen"));
+    await holdRow(byName("Blocked people"));
+  });
+
+  it("the open room alone has the bar, the page fill and selected, held or not", async () => {
+    wide(true);
+    await show(<Bench />);
+    press("Main Kitchen");
+    await waitFor(() => expect(bars()).toHaveLength(1));
+    const openRoom = byName("Main Kitchen");
+    const marked = () => {
+      expect(openRoom.contains(bars()[0])).toBe(true);
+      expect([css(bars()[0]).width, css(bars()[0]).backgroundColor, css(openRoom).backgroundColor]).toEqual(["4px", rgb(palettes.light.accentText), rgb(palettes.light.bg)]);
+      expect([selected(openRoom), selected(byName("Everyone"))]).toEqual([true, false]);
+    };
+    marked();
+    await holdRow(openRoom, marked);
+    await holdRow(byName("Everyone"), () => expect(bars()).toHaveLength(1));
+  });
+});

@@ -2,17 +2,22 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act, cleanup as cleanupRender } from "@testing-library/react";
 import { Alert, Linking } from "react-native";
-import { returnToScreen, routerMock, searchParams } from "../testing/mocks";
+import { returnToScreen, routerMock, searchParams, sessionState } from "../testing/mocks";
+import { holdRow, rgb, css } from "../testing/held";
+import { palettes } from "../src/theme";
 import { SuggestionBlockSchema, SupplierSchema } from "@culinaire/shared/schemas/purchasing";
-import { ApiError } from "../src/api/client";
+import { ApiError, createApiClient, type Tokens } from "../src/api/client";
 import { COLUMN_WIDTH } from "../src/ui/Screen";
-import { admin, api, confirm, detail, discrepancy, main, memoryKv, order, ordersFor, person, resetApi } from "./ordersHarness";
+import { OrdersContextProvider, OrdersProvider } from "../src/orders/OrdersProvider";
+import { admin, api, confirm, flour, detail, discrepancy, main, memoryKv, order, ordersFor, person, resetApi } from "./ordersHarness";
 
 vi.mock("../src/runtime/appContext", async () => {
   const { sessionState } = await import("../testing/mocks");
-  return { useSession: () => sessionState.current, client: {} };
+  return { useSession: () => sessionState.current, session: { getSnapshot: () => sessionState.current }, client: { request } };
 });
-vi.mock("../src/storage/kv", () => ({ sqliteKv: {} }));
+const request = vi.hoisted(() => vi.fn());
+const kvSpy = vi.hoisted(() => ({ get: vi.fn(async () => null), set: vi.fn(async (_k: string, _v: string) => {}), delete: vi.fn(async (_k: string) => {}) }));
+vi.mock("../src/storage/kv", () => ({ sqliteKv: kvSpy }));
 // The share sheet is native; what reaches it is orderPdf.test.ts's.
 const sharePdf = vi.hoisted(() => vi.fn(async (_pdf: Blob, _poNumber: string) => {}));
 vi.mock("../src/orders/orderPdf", () => ({ shareOrderPdf: sharePdf }));
@@ -140,6 +145,160 @@ describe("one order", () => {
     expect(screen.getByText("$17.50 per bag")).toBeTruthy();
     expect(screen.getByText("$35.00")).toBeTruthy();
     expect(cappedColumn(screen.getByText("Flour"))).toBe(true);
+  });
+
+  it("shows the order's own location stock and par under each line, with one read of that location", async () => {
+    render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    expect(api.items).toHaveBeenCalledTimes(1);
+    expect(api.items).toHaveBeenCalledWith("L1");
+  });
+
+  it("shows no stock when the order's location read fails, and leaves the order readable", async () => {
+    api.items.mockRejectedValue(offline());
+    render(<Order />, ordersFor(admin));
+    await screen.findByText("Flour");
+    await waitFor(() => expect(api.items).toHaveBeenCalledWith("L1"));
+    expect(screen.queryByText(/In stock|par 25/)).toBeNull();
+    expect(screen.getByText("$17.50 per bag")).toBeTruthy();
+  });
+
+  const venueB = { storeLocationId: "L2", locationName: "Venue B" };
+  const stockText = /In stock|par 25/;
+
+  it("drops the earlier figures when the order is read again and access is denied", async () => {
+    render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    api.detail.mockRejectedValue(new ApiError("forbidden"));
+    act(() => returnToScreen());
+    await waitFor(() => expect(screen.queryByText(stockText)).toBeNull());
+  });
+
+  it("shows no earlier figure on another order or venue whose items read fails", async () => {
+    const env = ordersFor(admin);
+    const view = render(<Order />, env);
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    // Venue B, items read fails: nothing from L1.
+    searchParams.current = { poId: "P2" };
+    api.detail.mockResolvedValue(detail({ poId: "P2", poNumber: "PO-101", ...venueB }));
+    api.items.mockRejectedValue(offline());
+    view.rerender(<Order />);
+    await screen.findByText("Order PO-101");
+    await waitFor(() => expect(api.items).toHaveBeenCalledWith("L2"));
+    expect(screen.queryByText(stockText)).toBeNull();
+    // Back at L1 on a third order, items still failing: the first L1 figure is not shown again.
+    searchParams.current = { poId: "P3" };
+    api.detail.mockResolvedValue(detail({ poId: "P3", poNumber: "PO-102" }));
+    view.rerender(<Order />);
+    await screen.findByText("Order PO-102");
+    await waitFor(() => expect(api.items).toHaveBeenCalledTimes(3));
+    expect(screen.queryByText(stockText)).toBeNull();
+  });
+
+  it("ignores an items answer that arrives after the order moved on", async () => {
+    let late: (items: unknown[]) => void = () => {};
+    api.items.mockImplementationOnce(() => new Promise((resolve) => (late = resolve as typeof late)));
+    const view = render(<Order />, ordersFor(admin));
+    await waitFor(() => expect(api.items).toHaveBeenCalledWith("L1"));
+    searchParams.current = { poId: "P2" };
+    api.detail.mockResolvedValue(detail({ poId: "P2", poNumber: "PO-101", ...venueB }));
+    api.items.mockRejectedValue(offline());
+    view.rerender(<Order />);
+    await screen.findByText("Order PO-101");
+    await act(async () => late([flour]));
+    expect(screen.queryByText(stockText)).toBeNull();
+  });
+
+  it("shows no figure on a rapid return to the first order while its new reads are pending and its items read fails", async () => {
+    const view = render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    const held: Array<(d: ReturnType<typeof detail>) => void> = [];
+    api.detail.mockImplementation(() => new Promise((resolve) => held.push(resolve as (typeof held)[number])));
+    api.items.mockRejectedValue(offline());
+    searchParams.current = { poId: "P2" };
+    view.rerender(<Order />);
+    searchParams.current = { poId: "P1" };
+    view.rerender(<Order />);
+    await waitFor(() => expect(held.length).toBeGreaterThanOrEqual(2));
+    // The answer to the last read of P1 arrives; its items read fails; the earlier P1 figure must not stand in.
+    await act(async () => held[held.length - 1]!(detail()));
+    await waitFor(() => expect(api.items).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(stockText)).toBeNull();
+  });
+
+  it("shows no earlier figure when the scope changes on a mounted same-order screen, until that scope's own detail and items reads succeed", async () => {
+    const first = ordersFor(admin);
+    const second = ordersFor(admin);
+    let current = first.ctx;
+    const view = render(<Order />, { wrapper: ({ children }) => <first.wrapper><OrdersContextProvider value={current}>{children}</OrdersContextProvider></first.wrapper> });
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    const held: Array<(d: ReturnType<typeof detail>) => void> = [];
+    api.detail.mockImplementation(() => new Promise((resolve) => held.push(resolve as (typeof held)[number])));
+    api.items.mockRejectedValue(offline());
+    const calls = api.items.mock.calls.length;
+    current = second.ctx;
+    view.rerender(<Order />);
+    // The new scope's detail read is pending: no figure, and no items read yet.
+    await waitFor(() => expect(held.length).toBe(1));
+    expect(screen.queryByText(stockText)).toBeNull();
+    expect(api.items).toHaveBeenCalledTimes(calls);
+    // Detail succeeds, the items read fails: still no figure.
+    await act(async () => held[0]!(detail()));
+    await waitFor(() => expect(api.items).toHaveBeenCalledTimes(calls + 1));
+    expect(screen.queryByText(stockText)).toBeNull();
+    // A successful items read in the new scope brings them back, true zero included.
+    api.detail.mockResolvedValue(detail());
+    api.items.mockResolvedValue([{ ...flour, currentQty: 0 }]);
+    act(() => returnToScreen());
+    expect(await screen.findByText("In stock 0 kg, par 25 kg")).toBeTruthy();
+  });
+
+  it("lets an older order read that answers late change nothing: a denial from the latest read stands", async () => {
+    render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    let older: (d: ReturnType<typeof detail>) => void = () => {};
+    api.detail.mockImplementationOnce(() => new Promise((resolve) => (older = resolve as typeof older)));
+    act(() => returnToScreen());
+    api.detail.mockRejectedValueOnce(new ApiError("forbidden"));
+    act(() => returnToScreen());
+    await waitFor(() => expect(screen.queryByText(stockText)).toBeNull());
+    const calls = api.items.mock.calls.length;
+    await act(async () => older(detail()));
+    expect(api.items).toHaveBeenCalledTimes(calls);
+    expect(screen.queryByText(stockText)).toBeNull();
+  });
+
+  it("lets an action from an earlier visit to this order take no request id: the current visit's denial stands", async () => {
+    const view = render(<Order />, ordersFor(admin));
+    expect(await screen.findByText("In stock 4 kg, par 25 kg")).toBeTruthy();
+    let doneSubmit!: (v: unknown) => void;
+    api.submit.mockReturnValue(new Promise((r) => (doneSubmit = r)));
+    await press(button("Submit order"));
+    // Away to P2 and straight back to P1: the read for this visit is pending.
+    const held: Array<{ ok: (d: ReturnType<typeof detail>) => void; fail: (e: unknown) => void }> = [];
+    api.detail.mockImplementation(() => new Promise((ok, fail) => held.push({ ok: ok as (typeof held)[number]["ok"], fail })));
+    searchParams.current = { poId: "P2" };
+    view.rerender(<Order />);
+    searchParams.current = { poId: "P1" };
+    view.rerender(<Order />);
+    await waitFor(() => expect(held.length).toBe(2));
+    // The submit from the first visit finishes while the current read is pending. Its refresh is out of scope: it reads nothing.
+    await act(async () => doneSubmit({ poId: "P1", status: "SENT" }));
+    expect(held.length).toBe(2);
+    // The current read is denied: it takes effect and the figures go.
+    await act(async () => held[1]!.fail(new ApiError("forbidden")));
+    await waitFor(() => expect(screen.queryByText(stockText)).toBeNull());
+  });
+
+  it("brings the figures back when a refresh after a failed items read succeeds, and keeps a true zero", async () => {
+    api.items.mockRejectedValueOnce(offline());
+    render(<Order />, ordersFor(admin));
+    await screen.findByText("Flour");
+    await waitFor(() => expect(api.items).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(stockText)).toBeNull();
+    api.items.mockResolvedValue([{ ...flour, currentQty: 0 }]);
+    act(() => returnToScreen());
+    expect(await screen.findByText("In stock 0 kg, par 25 kg")).toBeTruthy();
   });
 
   it("shows no price and no total where the server sent none", async () => {
@@ -622,6 +781,211 @@ describe("suppliers", () => {
     expect(button(/^Call Fresh Farms/)).toBeTruthy();
   });
 
+  describe("adding one", () => {
+    const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const fill = async () => {
+      render(<Suppliers />, ordersFor(admin));
+      fireEvent.click(await find("Add supplier"));
+      type("Supplier name", " Test Greens ");
+    };
+
+    it("is not offered without inventory:manage", async () => {
+      render(<Suppliers />, ordersFor(person(["inventory:count"])));
+      expect(await screen.findByText("Fresh Farms")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Add supplier" })).toBeNull();
+    });
+
+    it("puts the focus in the name on opening, and back on Add supplier after Cancel", async () => {
+      await fill();
+      expect(document.activeElement).toBe(screen.getByLabelText("Supplier name"));
+      fireEvent.click(button("Cancel"));
+      expect(document.activeElement).toBe(button("Add supplier"));
+    });
+
+    it("sends the filled fields only, then shows the new list", async () => {
+      await fill();
+      type("Email (optional)", "   ");
+      type("Phone (optional)", "0000 000 000");
+      api.suppliers.mockResolvedValue([supplier({ supplierId: "s9", supplierName: "Test Greens" })]);
+      fireEvent.click(button("Save supplier"));
+      expect(await screen.findByText("Test Greens")).toBeTruthy();
+      expect(api.createSupplier).toHaveBeenCalledWith({ supplierName: "Test Greens", contactPhone: "0000 000 000" }, expect.any(Function));
+      expect(screen.queryByLabelText("Supplier name")).toBeNull();
+    });
+
+    it("on a duplicate name says so, refreshes the list and keeps what was typed", async () => {
+      await fill();
+      api.createSupplier.mockRejectedValue(new ApiError("conflict"));
+      api.suppliers.mockResolvedValue([supplier({ supplierId: "s9", supplierName: "Test Greens" })]);
+      fireEvent.click(button("Save supplier"));
+      const message = await screen.findByText("A supplier with this name already exists.");
+      const name = screen.getByLabelText("Supplier name");
+      // The message sits between the name and the next field, and the name has the focus.
+      expect(name.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(message.compareDocumentPosition(screen.getByLabelText("Contact name (optional)")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await waitFor(() => expect(document.activeElement).toBe(name));
+      expect(await screen.findByText("Test Greens")).toBeTruthy();
+      expect((screen.getByLabelText("Supplier name") as HTMLInputElement).value).toBe(" Test Greens ");
+      expect(api.suppliers).toHaveBeenCalledTimes(2);
+    });
+
+    it("says a lost reply may or may not have saved", async () => {
+      await fill();
+      api.createSupplier.mockRejectedValue(offline());
+      await press(button("Save supplier"));
+      expect(screen.getByText(/needs a connection.*may or may not be saved/)).toBeTruthy();
+    });
+
+    it("reads nothing more when the reply lands while signing out", async () => {
+      await fill();
+      let saved!: () => void;
+      api.createSupplier.mockReturnValue(new Promise<void>((ok) => (saved = ok)));
+      await press(button("Save supplier"));
+      sessionState.current = { ...sessionState.current, busy: true };
+      await act(async () => saved());
+      expect(api.suppliers).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // Through the real provider: leaving an account or location retires its supplier list.
+  describe.each(["signed out", "moved to another location"])("once the person has %s", (how) => {
+    const gets = () => request.mock.calls.filter(([method]) => method === "GET").length;
+    const held = () => {
+      let ok!: (v: unknown) => void, no!: (e: unknown) => void;
+      const promise = new Promise((a, b) => ((ok = a), (no = b)));
+      return { promise, ok, no };
+    };
+    /** Saves a supplier, then returns the step that leaves. The second list read is the one after the save. */
+    async function saving(post: Promise<unknown>, followUp: Promise<unknown>) {
+      ordersFor(admin);
+      let reads = 0;
+      request.mockReset().mockImplementation((method: string) => (method === "POST" ? post : ++reads === 2 ? followUp : Promise.resolve([])));
+      const at = (locationId: string) => (
+        <OrdersProvider user={admin} locationId={locationId}>
+          <Suppliers />
+        </OrdersProvider>
+      );
+      const view = render(at("L1"));
+      fireEvent.click(await find("Add supplier"));
+      fireEvent.change(screen.getByLabelText("Supplier name"), { target: { value: "Test Greens" } });
+      await press(button("Save supplier"));
+      return async () => {
+        await act(async () => void (how === "signed out" ? view.unmount() : view.rerender(at("L2"))));
+        kvSpy.set.mockClear();
+        kvSpy.delete.mockClear();
+      };
+    }
+
+    it.each(["saved", "refused"])("a late %s save reads nothing", async (reply) => {
+      const post = held();
+      const leave = await saving(post.promise, Promise.resolve([]));
+      await leave();
+      const before = gets();
+      await act(async () => (reply === "saved" ? post.ok(undefined) : post.no(new ApiError("conflict"))));
+      expect(gets()).toBe(before);
+    });
+
+    it.each(["rows", "refusal"])("a late list reply (%s) leaves the phone's copy alone", async (reply) => {
+      const followUp = held();
+      const leave = await saving(Promise.resolve(undefined), followUp.promise);
+      await leave();
+      await act(async () => (reply === "rows" ? followUp.ok([]) : followUp.no(new ApiError("forbidden"))));
+      expect(kvSpy.set).not.toHaveBeenCalled();
+      expect(kvSpy.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  // The real provider, orders calls and API client over a fake transport and made-up tokens.
+  describe("the save belongs to the sign-in that made it (CK30-ISO-2)", () => {
+    const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status });
+    const refreshed = () => reply(200, { tokens: { accessToken: "A2", refreshToken: "R1" } });
+    const hold = <T,>() => {
+      let release!: (v: T) => void;
+      return { promise: new Promise<T>((ok) => (release = ok)), release };
+    };
+    const body = { supplierName: "Test Greens", contactPhone: "0000 000 000" };
+
+    /** Presses Save over a transport whose answers to the POST are `posts`, in order. `setup` holds the token read before the first send. */
+    async function save(posts: Array<Response | Promise<Response>>, refresh: Response | Promise<Response> = refreshed(), setup?: Promise<void>) {
+      ordersFor(admin);
+      let tokens: Tokens | null = { accessToken: "A1", refreshToken: "R1" };
+      let holdLoad: Promise<void> | undefined = undefined;
+      const sent: Array<{ token: string | null; body: unknown }> = [];
+      let refreshes = 0;
+      const client = createApiClient({
+        baseUrl: "https://api.test",
+        appVersion: "0.1.0",
+        tokenStore: { load: async () => (await holdLoad, tokens), save: async (t) => void (tokens = t), clear: async () => void (tokens = null) },
+        fetchFn: (async (url: string, init: RequestInit) => {
+          if (url.endsWith("/api/auth/refresh")) return (refreshes++, refresh);
+          if (init.method !== "POST") return reply(200, []);
+          sent.push({ token: new Headers(init.headers).get("authorization"), body: JSON.parse(init.body as string) });
+          return posts.shift()!;
+        }) as typeof fetch,
+      });
+      request.mockReset().mockImplementation(client.request);
+      const at = (locationId: string) => (
+        <OrdersProvider user={admin} locationId={locationId}>
+          <Suppliers />
+        </OrdersProvider>
+      );
+      const view = render(at("L1"));
+      fireEvent.click(await find("Add supplier"));
+      fireEvent.change(screen.getByLabelText("Supplier name"), { target: { value: "Test Greens" } });
+      fireEvent.change(screen.getByLabelText("Phone (optional)"), { target: { value: "0000 000 000" } });
+      holdLoad = setup;
+      await press(button("Save supplier"));
+      const leave = (how: string) =>
+        act(async () => {
+          if (how === "moved location") return view.rerender(at("L2"));
+          view.unmount();
+          tokens = { accessToken: "B1", refreshToken: "BR1" };
+        });
+      return { sent, leave, refreshes: () => refreshes };
+    }
+
+    describe.each(["someone else signed in", "moved location"])("when %s", (how) => {
+      it("before the first send, sends nothing", async () => {
+        const setup = hold<void>();
+        const s = await save([], undefined, setup.promise);
+        await s.leave(how);
+        await act(async () => setup.release());
+        expect(s.sent).toEqual([]);
+      });
+
+      it("while the first send is out, neither refreshes nor sends again", async () => {
+        const first = hold<Response>();
+        const s = await save([first.promise]);
+        await s.leave(how);
+        await act(async () => first.release(reply(401)));
+        expect(s.sent).toEqual([{ token: "Bearer A1", body }]);
+        expect(s.refreshes()).toBe(0);
+      });
+
+      it("while the token refreshes, does not send again", async () => {
+        const refresh = hold<Response>();
+        const s = await save([reply(401)], refresh.promise);
+        await waitFor(() => expect(s.refreshes()).toBe(1));
+        await s.leave(how);
+        await act(async () => refresh.release(refreshed()));
+        expect(s.sent).toEqual([{ token: "Bearer A1", body }]);
+      });
+    });
+
+    it("in the same sign-in, saves after a token refresh", async () => {
+      const s = await save([reply(401), reply(201)]);
+      await waitFor(() => expect(screen.queryByLabelText("Supplier name")).toBeNull());
+      expect(s.sent).toEqual([{ token: "Bearer A1", body }, { token: "Bearer A2", body }]);
+    });
+
+    it("a denied save is sent once and says so", async () => {
+      const s = await save([reply(403)]);
+      expect(await screen.findByText("You don't have access to that.")).toBeTruthy();
+      expect(s.sent).toHaveLength(1);
+      expect(s.refreshes()).toBe(0);
+    });
+  });
+
   it("searches a long list", async () => {
     api.suppliers.mockResolvedValue(Array.from({ length: 8 }, (_, i) => supplier({ supplierId: `s${i}`, supplierName: i === 3 ? "Dairy Co" : `Farm ${i}` })));
     render(<Suppliers />, ordersFor(admin));
@@ -691,5 +1055,16 @@ describe("reorder suggestions", () => {
     render(<Suggestions />, ordersFor(person(["inventory:count", "purchasing:draft"])));
     expect(await screen.findByText("You don't have permission to see reorder suggestions.")).toBeTruthy();
     expect(api.suggestions).not.toHaveBeenCalled();
+  });
+});
+
+describe("held rows (#5321)", () => {
+  it("a held link and a held overdue order draw the outline without repainting", async () => {
+    api.list.mockResolvedValue([order({ status: "SENT", expectedDeliveryDate: "2026-01-05" })]);
+    render(<Orders />, ordersFor(admin));
+    const row = await find(/^Fresh Farms, order PO-100/);
+    expect(css(screen.getByText("Overdue")).color).toBe(rgb(palettes.light.danger));
+    await holdRow(row);
+    await holdRow(button(/^Suppliers/));
   });
 });

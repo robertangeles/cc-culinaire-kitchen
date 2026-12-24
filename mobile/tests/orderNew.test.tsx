@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { Alert } from "react-native";
 import { routerMock, searchParams } from "../testing/mocks";
+import { holdRow } from "../testing/held";
 import { ApiError } from "../src/api/client";
 import { WIDE_FORM_WIDTH } from "../src/orders/OrderForm";
 import { COLUMN_WIDTH } from "../src/ui/Screen";
@@ -242,5 +243,17 @@ describe("changing a saved draft", () => {
     expect(screen.queryByRole("button", { name: "Discard this order" })).toBeNull();
     fireEvent.click(button("Back without saving"));
     expect(routerMock.back).toHaveBeenCalled();
+  });
+});
+
+describe("held rows (#5321)", () => {
+  it("a held supplier and a held guide draw the outline; the guide in use still says so", async () => {
+    api.guides.mockResolvedValue([{ orderGuideId: "g1", name: "Weekly dry", supplierId: "s1", supplierName: "Fresh Farms", itemCount: 1 }]);
+    render(<OrderNew />, ordersFor(admin));
+    await holdRow(await find("Order from Fresh Farms"));
+    fireEvent.click(button("Use the guide Weekly dry, 1 item"));
+    await find(/^Flour, 2 bag/);
+    expect(screen.getByText(/in use/)).toBeTruthy();
+    await holdRow(button("Use the guide Weekly dry, 1 item"));
   });
 });

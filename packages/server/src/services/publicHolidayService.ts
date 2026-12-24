@@ -15,6 +15,7 @@
 
 import { eq, and, asc } from "drizzle-orm";
 import { db } from "../db/index.js";
+import { databaseFields } from "../db/databaseError.js";
 import { publicHoliday, storeLocation } from "../db/schema.js";
 import { normalizeJurisdiction } from "./jurisdiction.js";
 
@@ -135,7 +136,8 @@ export async function createPublicHoliday(input: CreatePublicHolidayInput) {
       .returning();
     return created;
   } catch (err) {
-    if ((err as { code?: string }).code === "23505") {
+    const { code, constraint_name } = databaseFields(err);
+    if (code === "23505" && constraint_name === "idx_public_holiday_unique") {
       throw new PublicHolidayError(
         `${jurisdiction} already has a public holiday loaded for ${input.holidayDate}`,
         409,

@@ -3,8 +3,8 @@
  *
  * Colours start from the approved palette. Five were nudged just far enough to reach 4.5:1 text
  * contrast, which the design's own accessibility rule requires (measured, see theme.test.ts):
- * light muted text #6B6F76 -> #696D74, light ember #C24A28 -> #BA4726, copper used as TEXT
- * #B87840 -> #956134, primary button gradient start #B87840 ->
+ * light muted text #6B6F76 -> #5A5F66, light ember #C24A28 -> #BA4726, copper used as TEXT
+ * #B87840 -> #8A4F22 (both reach 4.5:1 on the field fill too), primary button gradient start #B87840 ->
  * #A26A38 (white text), dark herb/ember/muted lightened. Saffron is only ever a fill; text on it is ink.
  */
 
@@ -40,8 +40,8 @@ export const palettes: Record<"light" | "dark", Palette> = {
     field: "#E8E2D6",
     border: "#C9C2B3",
     text: "#101418",
-    textMuted: "#696D74",
-    accentText: "#956134",
+    textMuted: "#5A5F66",
+    accentText: "#8A4F22",
     buttonFrom: "#A26A38",
     buttonTo: "#8A5530",
     buttonText: "#FFFFFF",

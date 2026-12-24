@@ -7,6 +7,7 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
+    "eas-build-post-install": "pnpm --filter @culinaire/shared build",
     "check:types": "tsc --noEmit",
     "check:lint": "eslint .",
     "check:test": "vitest run",
@@ -56,6 +57,6 @@
     "otplib": "^13.3.0",
     "react-native-web": "~0.21.4",
     "typescript": "~6.0.3",
-    "vitest": "^3"
+    "vitest": "^4.1.12"
   }
 }

@@ -1,7 +1,7 @@
 /** What the order screens show and allow, as pure functions. The server stays the authority on every rule here. */
 
 import { SUPPLIER_EMAIL_WINDOW_MS } from "@culinaire/shared";
-import type { Discrepancy, OrderDetail, OrderLine, OrderSummary, SuggestionLine, SupplierOption } from "@culinaire/shared/schemas/purchasing";
+import type { Discrepancy, OrderDetail, OrderItem, OrderLine, OrderSummary, SuggestionLine, SupplierOption } from "@culinaire/shared/schemas/purchasing";
 import { ApiError } from "../api/client";
 import type { AuthUser } from "../api/auth";
 import { formatMoney, formatQty } from "../receiving/receivingFlow";
@@ -244,6 +244,29 @@ export function suggestedOrder(l: SuggestionLine): string | null {
     return `${formatQty(l.suggestedPackages)} ${l.purchaseUnit}${l.packQty ? ` (${formatQty(l.suggestedPackages * l.packQty)} ${l.baseUnit})` : ""}`;
   }
   return l.suggestedQty === null ? null : `${formatQty(l.suggestedQty)} ${l.baseUnit}`;
+}
+
+/** The items read for one location: figures from another location are never matched to an order. */
+export interface LocationItems {
+  locationId: string;
+  items: OrderItem[];
+}
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * "In stock 3.25 kg, par 10 kg" for an order line, from the order's own location only. The item is matched by id and the figures are in its
+ * kitchen unit, so a line ordered in neither that unit nor its package unit shows nothing. A figure the server left out is not shown, a zero is.
+ */
+export function lineStock(line: OrderLine, orderLocationId: string, source: LocationItems | null): string | null {
+  if (!source || source.locationId !== orderLocationId) return null;
+  const item = source.items.find((i) => i.ingredientId === line.ingredientId);
+  const unit = item?.baseUnit.trim();
+  if (!item || !unit || !(same(line.orderedUnit, unit) || (item.purchaseUnit && same(line.orderedUnit, item.purchaseUnit)))) return null;
+  const stock = item.currentQty;
+  const par = item.parLevel ?? item.orgParLevel;
+  const text = [stock === null ? null : `In stock ${formatQty(stock)} ${unit}`, par === null ? null : `${stock === null ? "Par" : "par"} ${formatQty(par)} ${unit}`].filter(Boolean).join(", ");
+  return text || null;
 }
 
 /** "On hand 4 kg, par 25 kg"; a figure the server left out is not shown. */

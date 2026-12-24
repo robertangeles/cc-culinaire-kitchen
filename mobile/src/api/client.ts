@@ -28,6 +28,61 @@ export interface TokenStore {
   clear(): Promise<void>;
 }
 
+/** A token store that knows which sign-in its tokens belong to: every save or clear from outside a refresh starts a new one. */
+export interface SignInStore extends TokenStore {
+  signIn(): number;
+  /** True only while the sign-in current right now lasts: take it before reading a token, pass it as `isCurrent`. */
+  lease(): () => boolean;
+  /** Sign-out has begun: ordinary work stops now. The answer is for that sign-in's own cleanup calls, true until new tokens are saved. */
+  end(): () => boolean;
+  ending(): boolean; // from `end()` until the tokens are cleared or replaced
+  /** Writes a refresh's answer (null: refused, so clear) only for the sign-in that asked. False once that sign-in is gone. */
+  rotate(signIn: number, tokens: Tokens | null): Promise<boolean>;
+}
+
+/** Wrap the store once and write through the wrapper. Writes apply in the order asked, so a late refresh cannot land on top of a sign-out. */
+export function trackSignIns(store: TokenStore | SignInStore): SignInStore {
+  if ("signIn" in store) return store;
+  let signIn = 0;
+  let ended = false;
+  let ending = false, saves = 0;
+  let writes: Promise<unknown> = Promise.resolve();
+  const inOrder = <T>(write: () => Promise<T>): Promise<T> => {
+    const done = writes.then(write);
+    writes = done.catch(() => undefined);
+    return done;
+  };
+  const move = (over: boolean) => {
+    signIn++;
+    ended = over;
+    ending = false;
+  };
+  return {
+    signIn: () => signIn,
+    lease() {
+      const taken = signIn;
+      const live = !ended;
+      return () => live && taken === signIn;
+    },
+    end() {
+      move(true);
+      ending = true;
+      const taken = saves;
+      return () => taken === saves;
+    },
+    ending: () => ending,
+    load: () => writes.then(() => store.load()),
+    save: (tokens) => (saves++, move(false), inOrder(() => store.save(tokens))),
+    clear: () => (move(true), inOrder(() => store.clear())),
+    rotate: (asked, tokens) =>
+      inOrder(async () => {
+        if (asked !== signIn) return false;
+        await (tokens ? store.save(tokens) : store.clear());
+        return asked === signIn;
+      }),
+  };
+}
+
 export type ApiErrorCode =
   | "network"
   | "timeout"
@@ -116,6 +171,10 @@ export interface RequestOptions<T = unknown> {
   timeoutMs?: number;
   /** Aborts the call: the ApiError has code "aborted". */
   signal?: AbortSignal;
+  /** False once the sign-in that made this call is gone: nothing more is sent for it, whoever is signed in by then ("aborted"). */
+  isCurrent?: () => boolean;
+  /** A sign-out's own cleanup call: the handle from `end()`, which stands in for the retired sign-in. */
+  departing?: () => boolean;
   /** Checks the reply at the boundary (the shared zod schemas); a reply that fails it is "bad_response". */
   schema?: { parse(data: unknown): T };
 }
@@ -123,10 +182,12 @@ export interface RequestOptions<T = unknown> {
 type Mode = "json" | "blob" | "stream";
 
 export function createApiClient(opts: ApiClientOptions) {
-  const { baseUrl, tokenStore, appVersion, onSessionExpired, onUpgradeRequired, timeoutMs = 15000, transferTimeoutMs = 60000 } = opts;
+  const { baseUrl, appVersion, onSessionExpired, onUpgradeRequired, timeoutMs = 15000, transferTimeoutMs = 60000 } = opts;
+  const tokenStore = trackSignIns(opts.tokenStore);
   const fetchFn = opts.fetchFn ?? fetch;
   const streamFetchFn = opts.streamFetchFn ?? fetchFn;
-  let refreshing: Promise<Tokens> | null = null;
+  /** The refresh in flight, shared only by requests of the sign-in that started it. */
+  let refreshing: { signIn: number; job: Promise<Tokens> } | null = null;
 
   /** One HTTP exchange. `read` turns an ok response into the result inside the timeout; a stream reads later, so it keeps the abort link open until `release`. */
   async function send<T>(mode: Mode, method: string, path: string, options: RequestOptions, accessToken: string | null): Promise<{ value: T; release: () => void }> {
@@ -136,7 +197,7 @@ export function createApiClient(opts: ApiClientOptions) {
     if (body !== undefined && !isForm) headers["Content-Type"] = "application/json";
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
 
-    if (signal?.aborted) throw new ApiError("aborted");
+    if (signal?.aborted || options.isCurrent?.() === false) throw new ApiError("aborted");
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -203,43 +264,59 @@ export function createApiClient(opts: ApiClientOptions) {
     return new ApiError(codeForStatus(status), error, status, parsed, code === undefined ? undefined : normaliseCode(code));
   }
 
-  function refresh(refreshToken: string): Promise<Tokens> {
-    refreshing ??= (async () => {
+  function refresh(signIn: number, refreshToken: string): Promise<Tokens> {
+    if (refreshing?.signIn === signIn) return refreshing.job;
+    const run = async () => {
       try {
         const { value: out } = await send<RefreshReply>("json", "POST", "/api/auth/refresh", { body: { refreshToken }, schema: RefreshReplySchema }, null);
         const tokens = { accessToken: out.tokens.accessToken, refreshToken: out.tokens.refreshToken ?? refreshToken };
-        await tokenStore.save(tokens);
+        await tokenStore.rotate(signIn, tokens);
         return tokens;
       } catch (err) {
         // Only a refusal ends the session. A dead network or a 5xx says nothing about the token.
-        if (err instanceof ApiError && err.code === "unauthorized") {
-          await tokenStore.clear();
-          onSessionExpired?.();
-        }
+        const refused = err instanceof ApiError && err.code === "unauthorized" && (await tokenStore.rotate(signIn, null));
+        if (refused && tokenStore.signIn() === signIn) onSessionExpired?.(); // checked again: a sign-in can land during that await
         throw err;
-      } finally {
-        refreshing = null;
       }
-    })();
-    return refreshing;
+    };
+    const started = { signIn, job: run() };
+    refreshing = started;
+    const done = () => {
+      if (refreshing === started) refreshing = null; // an older job's end leaves a newer one in place
+    };
+    void started.job.then(done, done);
+    return started.job;
   }
 
   async function execute<T>(mode: Mode, method: string, path: string, options: RequestOptions): Promise<{ value: T; release: () => void }> {
     if (options.auth === false) return send<T>(mode, method, path, options, null);
 
+    // Taken before the first read: nothing below is sent once this sign-in is over, the same account signing in again included.
+    const signIn = tokenStore.signIn();
+    const live = options.departing ?? tokenStore.lease();
+    const began = live() || tokenStore.ending();
+    const isCurrent = () => live() && options.isCurrent?.() !== false;
+    const owned = { ...options, isCurrent };
+    const stopIfOver = () => {
+      if (!isCurrent()) throw new ApiError("aborted");
+    };
+
     const tokens = await tokenStore.load();
-    if (!tokens) throw new ApiError("unauthorized");
+    if (!tokens) throw new ApiError(began && !isCurrent() ? "aborted" : "unauthorized"); // aborted: the outbox retries the count
     try {
-      return await send<T>(mode, method, path, options, tokens.accessToken);
+      return await send<T>(mode, method, path, owned, tokens.accessToken);
     } catch (err) {
       if (!(err instanceof ApiError) || err.code !== "unauthorized") throw err;
     }
 
     // Another request may have refreshed while this one was in flight: use its token instead of refreshing again.
     const current = await tokenStore.load();
+    stopIfOver();
     if (!current) throw new ApiError("unauthorized");
-    const fresh = current.accessToken !== tokens.accessToken ? current : await refresh(current.refreshToken);
-    return send<T>(mode, method, path, options, fresh.accessToken);
+    // A late refresh answer, success or refusal, belongs to nobody once the sign-in is over.
+    const fresh = current.accessToken !== tokens.accessToken ? current : await refresh(signIn, current.refreshToken).finally(stopIfOver);
+    stopIfOver(); // again after the last await, right before the retry
+    return send<T>(mode, method, path, owned, fresh.accessToken);
   }
 
   /** JSON in, JSON out. A FormData body uploads as multipart. */

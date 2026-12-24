@@ -61,9 +61,34 @@ export const categoryKey = (i: LocationItem) => i.ingredientCategory || "other";
 /** The categories in the list, A to Z by label, one choice each. */
 export const categoryChoices = (items: LocationItem[]) => [...new Set(items.map(categoryKey))].map((value) => ({ value, label: categoryLabel(value) })).sort((a, b) => a.label.localeCompare(b.label));
 
-/** An explicit use filter and a category ("" = all) narrow the items before they are ranked and cut to 50. "default" keeps the rules above. */
-export function findItems(items: LocationItem[], query: string, use: UseFilter = "default", category = ""): LocationItem[] {
-  const inCategory = category ? items.filter((i) => categoryKey(i) === category) : items;
+const ITEM_TYPE_LABELS: Record<string, string> = { KITCHEN_INGREDIENT: "Kitchen Ingredient", FOH_CONSUMABLE: "FOH Consumable", OPERATIONAL_SUPPLY: "Operational Supply" };
+
+/** The web's label for a known item type, else the key with its words capitalised. */
+export const itemTypeLabel = (key: string) => ITEM_TYPE_LABELS[key] ?? key.toLowerCase().replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+/** The item types in the list, A to Z by label, one choice each. Items with no type have no choice: they show under "All types" only. */
+export const itemTypeChoices = (items: LocationItem[]) => [...new Set(items.map((i) => (i.itemType ?? "").trim()).filter(Boolean))].map((value) => ({ value, label: itemTypeLabel(value) })).sort((a, b) => a.label.localeCompare(b.label));
+
+/** "" = every item. */
+export type StockLevel = "" | "low" | "critical";
+
+const LEVEL_CEILING = { low: 0.75, critical: 0.25 };
+
+/**
+ * The web catalogue's rule: on hand at or below 75% (low) or 25% (critical) of the location's par, else the organisation's.
+ * An item not used here, with no par above 0, or with stock hidden or not recorded is at no level.
+ */
+export function atOrBelow(item: LocationItem, level: "low" | "critical"): boolean {
+  const par = item.parLevel ?? item.orgParLevel;
+  // The small margin keeps exactly 75% in: 7.65 / 10.2 is 0.7500000000000001.
+  return item.activeInd && typeof item.currentQty === "number" && typeof par === "number" && par > 0 && item.currentQty / par <= LEVEL_CEILING[level] + 1e-9;
+}
+
+/** An explicit use filter, a category, an item type and a stock level ("" = all) narrow the items before they are ranked and cut to 50. "default" keeps the rules above. */
+export function findItems(items: LocationItem[], query: string, use: UseFilter = "default", category = "", itemType = "", level: StockLevel = ""): LocationItem[] {
+  const atLevel = level ? items.filter((i) => atOrBelow(i, level)) : items;
+  const ofType = itemType ? atLevel.filter((i) => (i.itemType ?? "").trim() === itemType) : atLevel;
+  const inCategory = category ? ofType.filter((i) => categoryKey(i) === category) : ofType;
   const pool = use === "default" ? inCategory : inCategory.filter((i) => i.activeInd === (use === "here"));
   if (!query.trim()) return pool.filter((i) => use !== "default" || i.activeInd).sort((a, b) => a.ingredientName.localeCompare(b.ingredientName));
   return rankIngredients(query, pool.map((i) => ({ ...i, name: i.ingredientName })), 50);

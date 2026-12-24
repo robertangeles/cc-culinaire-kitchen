@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentRef, type ReactNode, type Ref } from "react";
 import { Platform, StyleSheet, TextInput, View, type TextInputProps } from "react-native";
 import { fontFamily, fontSize, radius, size, space, type Palette } from "../theme";
 import { Text } from "./Text";
@@ -11,7 +11,7 @@ export const caret = (c: Palette) => ({ cursorColor: c.accentText, selectionHand
  * A labelled field in the first app's style: small copper capitals over a sunk paper field whose border turns copper on focus,
  * with an optional control at the right (the SHOW toggle). At least 56dp tall. The label is also what a screen reader announces.
  */
-export function TextField({ label, trailing, ...input }: TextInputProps & { label: string; trailing?: ReactNode }) {
+export function TextField({ label, trailing, ...input }: TextInputProps & { label: string; trailing?: ReactNode; ref?: Ref<ComponentRef<typeof TextInput>> }) {
   const c = useColors();
   const [focused, setFocused] = useState(false);
   return (
@@ -21,7 +21,7 @@ export function TextField({ label, trailing, ...input }: TextInputProps & { labe
         <TextInput
           {...caret(c)}
           accessibilityLabel={label}
-          placeholderTextColor="#A8A39A"
+          placeholderTextColor={c.textMuted}
           {...input}
           onFocus={(e) => {
             setFocused(true);
@@ -42,5 +42,6 @@ export function TextField({ label, trailing, ...input }: TextInputProps & { labe
 const styles = StyleSheet.create({
   wrap: { gap: space.xs },
   row: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: size.tap, borderWidth: 1, borderRadius: radius.banner, paddingHorizontal: space.lg },
-  input: { flex: 1, minHeight: size.tap, fontFamily: fontFamily.ui, fontSize: fontSize.body, paddingVertical: 0 },
+  // minWidth 0: at large text a web input keeps its own width, past the phone's edge, and focusing it scrolls the page sideways.
+  input: { flex: 1, minWidth: 0, minHeight: size.tap, fontFamily: fontFamily.ui, fontSize: fontSize.body, paddingVertical: 0 },
 });
