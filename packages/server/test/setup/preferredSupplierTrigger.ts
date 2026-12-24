@@ -6,14 +6,17 @@
  *
  * The trigger text is copied unchanged from the historical migration
  * (phase-1-catalog-spine.ts, removed in 98168a0). It is idempotent. It runs
- * only for the real-DB suites (TENANT_IT=1). The db module refuses the prod
- * host (assertSafeDbHost). Test setup only: no production migration.
+ * only for the real-DB suites (TENANT_IT=1), and only against a local database
+ * named culinaire_it (CI and scripts/localIntegrationDb.sh). It owns its client
+ * and closes it. Test setup only: no production migration.
  */
 import { config } from "dotenv";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sql } from "drizzle-orm";
-import { applyEnvPrefix } from "../../src/utils/envShim.js";
+import postgres from "postgres";
+import { applyEnvPrefix, isProductionProcess } from "../../src/utils/envShim.js";
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 const STATEMENTS = [
   `CREATE OR REPLACE FUNCTION fn_recompute_preferred_supplier_cost(p_ingredient_id UUID)
@@ -54,10 +57,38 @@ const STATEMENTS = [
    FOR EACH ROW EXECUTE FUNCTION trg_ingredient_supplier_preferred_cost()`,
 ];
 
+/**
+ * DATABASE_URL, or a throw unless it is clearly the isolated test database.
+ * Query strings are refused: postgres.js lets `?database=` override the path.
+ * The message never carries the URL, which holds a password.
+ */
+function testDatabaseUrl(): string {
+  const raw = process.env.DATABASE_URL ?? "";
+  const url = URL.canParse(raw) ? new URL(raw) : null;
+  if (
+    isProductionProcess() ||
+    (process.env.APP_ENV || "dev").toLowerCase() !== "dev" ||
+    !url ||
+    !["postgres:", "postgresql:"].includes(url.protocol) ||
+    !LOCAL_HOSTS.has(url.hostname) ||
+    url.pathname !== "/culinaire_it" ||
+    url.search !== ""
+  ) {
+    throw new Error(
+      "Refusing test trigger setup: TENANT_IT=1 needs APP_ENV=dev and a DATABASE_URL for database culinaire_it on localhost.",
+    );
+  }
+  return raw;
+}
+
 export default async function setup(): Promise<void> {
   if (process.env.TENANT_IT !== "1") return;
   config({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../../.env") });
   applyEnvPrefix();
-  const { db } = await import("../../src/db/index.js");
-  for (const stmt of STATEMENTS) await db.execute(sql.raw(stmt));
+  const client = postgres(testDatabaseUrl(), { max: 1, onnotice: () => {} });
+  try {
+    for (const stmt of STATEMENTS) await client.unsafe(stmt);
+  } finally {
+    await client.end();
+  }
 }
