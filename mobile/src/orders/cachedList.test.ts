@@ -82,3 +82,116 @@ describe("a list kept on the phone", () => {
     expect(list.getSnapshot().items).toEqual(rows("new"));
   });
 });
+
+describe("a refused list is shown to nobody", () => {
+  const no = () => new ApiError("forbidden", "No access", 403);
+  const gate = <T,>() => {
+    let open!: (v: T) => void;
+    let fail!: (e: unknown) => void;
+    const wait = new Promise<T>((res, rej) => ((open = res), (fail = rej)));
+    return { wait, open, fail };
+  };
+  /** Two lists that the server refuses together, as two filters of the orders are. */
+  const pair = async (kv = memoryKv()) => {
+    const of = (key: string, fetch: (offset: number) => Promise<Row[]>) =>
+      createCachedList<Row>({ kv, key, refusedWith: ["a", "b"], fetch, schema: { parse: (d) => d as Row[] }, id: (r) => r.id, pageSize: 1, message: (e) => (e as Error).message, now: () => "2026-11-25T08:00:00Z" });
+    const fetchA = vi.fn(async (_: number) => rows("a"));
+    const fetchB = vi.fn(async (_: number) => rows("b"));
+    const a = of("a", fetchA);
+    const b = of("b", fetchB);
+    await a.refresh();
+    await b.refresh();
+    return { kv, of, a, b, fetchA, fetchB };
+  };
+  const shown = { phase: "error", items: [], savedAt: null, hasMore: false };
+
+  it("blanks and deletes every list refused with it, at once, and offline brings nothing back", async () => {
+    const { kv, of, a, b, fetchA, fetchB } = await pair();
+    fetchA.mockRejectedValueOnce(no());
+    await a.refresh();
+    expect(b.getSnapshot()).toMatchObject({ ...shown, error: "No access" });
+    expect(kv.data.size).toBe(0);
+    for (const list of [a, b, of("b", down)]) {
+      fetchA.mockImplementationOnce(down);
+      fetchB.mockImplementationOnce(down);
+      await list.refresh();
+      expect(list.getSnapshot()).toMatchObject(shown);
+    }
+  });
+
+  it("hides the copy even when the phone cannot delete it", async () => {
+    const kv = memoryKv();
+    kv.delete = () => Promise.reject(new Error("disk"));
+    const { of, a, fetchA } = await pair(kv);
+    fetchA.mockRejectedValueOnce(no());
+    await a.refresh();
+    const later = of("b", down);
+    await later.refresh();
+    expect(later.getSnapshot()).toMatchObject(shown);
+  });
+
+  it("drops an offline read, a reply and a next page that were already out", async () => {
+    const { kv, of, a, b, fetchA, fetchB } = await pair();
+    const disk = gate<string | null>();
+    const old = kv.data.get("b")!;
+    const offline = of("b", down);
+    vi.spyOn(kv, "get").mockReturnValueOnce(disk.wait);
+    const reading = offline.refresh();
+    const reply = gate<Row[]>();
+    fetchB.mockReturnValueOnce(reply.wait);
+    const asking = b.refresh();
+    const page = gate<Row[]>();
+    fetchA.mockReturnValueOnce(page.wait);
+    const paging = a.loadMore();
+    await of("a", async () => { throw no(); }).refresh();
+    disk.open(old);
+    reply.open(rows("late"));
+    page.open(rows("late"));
+    await Promise.all([reading, asking, paging]);
+    for (const list of [a, b, offline]) expect(list.getSnapshot()).toMatchObject(shown);
+    expect(kv.data.size).toBe(0);
+  });
+
+  it("removes a copy whose write was still out when the refusal came", async () => {
+    const { kv, a, b, fetchA } = await pair();
+    const write = gate<void>();
+    vi.spyOn(kv, "set").mockImplementationOnce(async (k, v) => {
+      await write.wait;
+      kv.data.set(k, v);
+    });
+    const saving = b.refresh();
+    await vi.waitFor(() => expect(kv.set).toHaveBeenCalled());
+    fetchA.mockRejectedValueOnce(no());
+    await a.refresh();
+    write.open();
+    await saving;
+    expect(kv.data.size).toBe(0);
+  });
+
+  it("acts on a refusal that a newer request overtook, and on a refused next page", async () => {
+    const first = await pair();
+    const slow = gate<Row[]>();
+    first.fetchA.mockReturnValueOnce(slow.wait).mockImplementationOnce(down);
+    const older = first.a.refresh();
+    await first.a.refresh();
+    slow.fail(no());
+    await older;
+    expect(first.a.getSnapshot()).toMatchObject(shown);
+
+    const second = await pair();
+    second.fetchA.mockRejectedValueOnce(no());
+    await second.a.loadMore();
+    expect(second.b.getSnapshot()).toMatchObject(shown);
+    expect(second.kv.data.size).toBe(0);
+  });
+
+  it("reads the copy again once the server has sent the list again", async () => {
+    const { of, a, fetchA } = await pair();
+    fetchA.mockRejectedValueOnce(no());
+    await a.refresh();
+    await a.refresh();
+    const later = of("a", down);
+    await later.refresh();
+    expect(later.getSnapshot()).toMatchObject({ phase: "ready", items: rows("a") });
+  });
+});
