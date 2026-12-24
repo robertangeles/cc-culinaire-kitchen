@@ -48,10 +48,7 @@ const socialMediaFields = {
  * "member" of Org B — promote themselves to admin in Org B, or remove/
  * demote Org B's real members: privilege escalation across a tenant
  * boundary, not the "same global permission, same org" case the tenant-
- * isolation canary tests. Costs nothing: createOrganisation() grants local
- * admin and the global role together, and the backfill only targeted
- * existing per-org admins, so every legitimate Operations Admin already
- * holds local admin on every org they actually administer.
+ * isolation canary tests.
  */
 function isOrgManager(membership: { role: string } | null): boolean {
   return !!membership && membership.role === "admin";
@@ -74,7 +71,7 @@ export async function handleCreateOrganisation(req: Request, res: Response, next
       return;
     }
     const org = await createOrganisation(req.user!.sub, parsed.data);
-    // The creator now holds the Operations Admin system role. Re-mint the
+    // A first-time creator now holds the Operations Admin system role. Re-mint the
     // access token so its permissions apply immediately without requiring
     // the user to log out and back in.
     const authUser = await getUserWithRolesAndPermissions(req.user!.sub);

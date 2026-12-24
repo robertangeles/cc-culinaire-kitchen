@@ -142,6 +142,22 @@ describe.skipIf(!RUN)("Operations Admin — tenant isolation (real DB)", () => {
     expect(rows).toHaveLength(1);
   });
 
+  it("a member of a kitchen who creates their own gains no account role, so nothing new reaches that kitchen (CK-ORG-01)", async () => {
+    const before = await getUserWithRolesAndPermissions(userC);
+    const own = await createOrganisation(userC, { name: `${tag}-orgC-own` });
+    try {
+      const after = await getUserWithRolesAndPermissions(userC);
+      expect(after.roles).toEqual(before.roles);
+      expect(after.permissions).toEqual(before.permissions);
+      expect(after.permissions).not.toContain("inventory:manage");
+      const held = await db.select().from(userOrganisation).where(eq(userOrganisation.userId, userC));
+      expect(held.map((m) => [m.organisationId, m.role]).sort()).toEqual([[orgB, "member"], [own.organisationId, "admin"]].sort());
+    } finally {
+      await db.delete(userOrganisation).where(eq(userOrganisation.organisationId, own.organisationId));
+      await db.delete(organisation).where(eq(organisation.organisationId, own.organisationId));
+    }
+  });
+
   it("Operations Admin of org A cannot manage org B's members, despite holding the same global permission org B's own admin holds", async () => {
     const authUserA = await getUserWithRolesAndPermissions(userA);
     expect(authUserA.permissions).toContain("org:manage-organisation");

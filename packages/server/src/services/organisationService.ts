@@ -138,16 +138,24 @@ export async function createOrganisation(
   // updateMemberRole's last-admin-demotion guard and the client's
   // myOrgRole === "admin" checks key off — a separate axis from the
   // Operations Admin system role granted below.
-  await db.transaction(async (tx) => {
+  const hadOrganisation = await db.transaction(async (tx) => {
+    const held = await tx
+      .select({ organisationId: userOrganisation.organisationId })
+      .from(userOrganisation)
+      .where(eq(userOrganisation.userId, userId))
+      .limit(1);
     await tx.insert(userOrganisation).values({
       userId,
       organisationId: org.organisationId,
       role: "admin",
     });
     await claimMenuItems(tx, userId);
+    return held.length > 0;
   });
 
-  await grantOperationsAdminRole(userId);
+  // `user_role` has no organisation, so a grant made now would also reach a kitchen the creator
+  // already belongs to (CK-ORG-01). Only a creator with no other kitchen receives it.
+  if (!hadOrganisation) await grantOperationsAdminRole(userId);
 
   return org;
 }
