@@ -96,6 +96,7 @@ jobs:
       # conversion, content equivalence and unit families. The flag was never set
       # anywhere, in CI or locally, so those tests had never executed. They pass.
       UOM_IT: "1"
+      FOH_IT: "1"
       DATABASE_URL: postgresql://ci:ci@localhost:5432/culinaire_it
       DEV_DATABASE_URL: postgresql://ci:ci@localhost:5432/culinaire_it
       # Throwaway keys for this ephemeral, destroyed-after-the-run CI database
@@ -153,111 +154,12 @@ jobs:
       - name: Seed roles and permissions
         run: pnpm --filter @culinaire/server db:seed
 
-      - name: Run tenant-isolation integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/tenantIsolation.integration.test.ts
-
-      # Storage areas + stock movements. The load-bearing assertion is that a
-      # move NEVER changes stock_level — needs a real DB to be worth anything.
-      - name: Run storage-area integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/storageAreas.integration.test.ts
-
-      # Compliance vault + daily-run-claim integration suites. vitest is invoked
-      # here by explicit filename, not by glob/discovery — a new *.integration
-      # test file is invisible to CI until it gets its own step below. If you're
-      # adding one, copy this pattern; don't assume it'll be picked up.
-      - name: Run compliance tenant-isolation integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/compliance.tenant.integration.test.ts
-
-      - name: Run roster tenant-isolation integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/roster.tenant.integration.test.ts
-
-      - name: Run organisation tenant-isolation integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/organisation.tenant.integration.test.ts
-
-      - name: Run compliance integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/compliance.integration.test.ts
-
-      - name: Run roster integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/roster.integration.test.ts
-
-      - name: Run public holiday integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/publicHolidayService.integration.test.ts
-
-      - name: Run workforce demand integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/workforceDemand.integration.test.ts
-
-      - name: Run staffing coverage integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/staffingCoverage.integration.test.ts
-
-      - name: Run roster week calendar integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/rosterCalendar.integration.test.ts
-
-      - name: Run shift swap integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/shiftSwap.integration.test.ts
-
-      - name: Run daily-run-claim integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/utils/dailyRunClaim.integration.test.ts
-
-      - name: Run user anonymisation integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/userAnonymisation.integration.test.ts
-
-      - name: Run self-service account deletion integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/accountDeletion.integration.test.ts
-
-      - name: Run MFA change-needs-proof integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/mfaChange.integration.test.ts
-
-      - name: Run password-change integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/passwordChange.integration.test.ts
-
-      # Stock take: claim rules, area sessions, offline-replay outcomes, and the approval
-      # upsert (a regression test for approval failing on the zone-aware stock_level index).
-      - name: Run stock take claim-rule integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/stockTakeClaim.integration.test.ts
-
-      - name: Run stock take area-session integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/areaSession.integration.test.ts
-
-      - name: Run stock take offline-replay integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/mobileReplay.integration.test.ts
-
-      - name: Run stock take approval integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/stockTakeApprove.integration.test.ts
-
-      # Mobile Wave 2 (the line loop): retry-safe waste, prep, consumption and stock movements.
-      - name: Run waste retry-safe integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/wasteRetrySafe.integration.test.ts
-
-      - name: Run prep line-loop integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/prepLineLoop.integration.test.ts
-
-      - name: Run consumption and stock movement retry-safe integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/consumptionMovementRetrySafe.integration.test.ts src/services/consumptionLogEditDelete.integration.test.ts
-
-      - name: Run migration 0002 integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/migrations/0002_prep_completed_by.integration.test.ts
-
-      - name: Run menu costing integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/menuCosting.integration.test.ts
-
-      - name: Run orders, approvals and credit notes integration tests (and migration 0008)
-        run: pnpm --filter @culinaire/server exec vitest run src/services/purchasingWave5.integration.test.ts src/services/purchaseOrderEditReplay.integration.test.ts src/services/purchaseOrderReorderUnits.integration.test.ts src/migrations/0008_credit_note_one_per_discrepancy.integration.test.ts
-
-      # Mobile Wave 3 (store room, bar, HQ review): retry-safe transfers, front of house and catalogue
-      # requests; zone-aware stock reads, blind counts, opening inventory and the recount round.
-      - name: Run Wave 3 store room and stock take integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/storeRoomReplay.integration.test.ts src/services/stockTakeWave3.integration.test.ts src/services/purchasingStockReads.integration.test.ts src/migrations/0007_foh_restocks.integration.test.ts
-
-      # The Bench over real sockets: what one person can receive that belongs to another organisation or DM.
-      - name: Run Bench privacy integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/benchPrivacy.integration.test.ts
-
-      - name: Run Bench socket input validation tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/benchSocketValidation.integration.test.ts
-
-      # Blocking, reporting and the moderators' queue over real routes and sockets (and migration 0009).
-      - name: Run Bench report, block and moderation integration tests
-        run: pnpm --filter @culinaire/server exec vitest run src/services/benchSafety.integration.test.ts src/migrations/0009_bench_safety.integration.test.ts
+      # Every gated suite is found from the source and run, so there is no filename list to forget.
+      # Known failures are named, with a reason, in scripts/gatedSuites.exclude.
+      - name: Run gated real-DB suites
+        run: |
+          node --test scripts/gatedSuites.test.mjs
+          node scripts/gatedSuites.mjs
 
   # Browser E2E (Playwright) against a real app on a throwaway Postgres: pushes
   # the schema, seeds RBAC plus one MFA-enabled E2E user/org/location, starts the

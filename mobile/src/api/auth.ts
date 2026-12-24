@@ -1,4 +1,4 @@
-import { ApiError, type ApiClient, type TokenStore } from "./client";
+import { ApiError, type ApiClient, type SignInStore, type TokenStore } from "./client";
 import { LocationContextSchema, LoginReplySchema, MeReplySchema, RegisterReplySchema, type AuthUser, type LocationContext, type LoginReply, type StoreLocation } from "@culinaire/shared/schemas/auth";
 
 export type { AuthUser, LocationContext, StoreLocation };
@@ -38,7 +38,10 @@ export function createAuthApi(client: ApiClient, tokenStore: TokenStore) {
     return { status: "signedIn", user: await finish(reply) };
   }
 
+  const endSignIn = (): (() => boolean) => (tokenStore as Partial<SignInStore>).end?.() ?? (() => true);
+
   return {
+    endSignIn,
     async signIn(email: string, password: string): Promise<SignInResult> {
       return result(await client.request("POST", "/api/auth/login", { body: { email, password }, auth: false, schema: LoginReplySchema }));
     },
@@ -58,8 +61,9 @@ export function createAuthApi(client: ApiClient, tokenStore: TokenStore) {
      * sign-in began from it (an account with no password must have signed in within 10 minutes); the web sends the cookie.
      */
     async linkApple(credential: AppleCredential, proof: LinkProof): Promise<void> {
+      const isCurrent = (tokenStore as Partial<SignInStore>).lease?.();
       const tokens = await tokenStore.load();
-      await client.request("POST", "/api/auth/apple/link", { body: { ...credential, ...proof, refreshToken: tokens?.refreshToken } });
+      await client.request("POST", "/api/auth/apple/link", { body: { ...credential, ...proof, refreshToken: tokens?.refreshToken }, isCurrent });
     },
 
     /** Creates the account only: nobody is signed in, and the person finishes verifying from the email the server sends. */
@@ -86,14 +90,15 @@ export function createAuthApi(client: ApiClient, tokenStore: TokenStore) {
     },
 
     /** Revoke the refresh token on the server if we can; the device tokens go either way. */
-    async signOut(): Promise<void> {
+    async signOut(departing = endSignIn()): Promise<void> {
       const tokens = await tokenStore.load();
+      if (!departing()) return; // a newer sign-in owns the store: these are its tokens
       try {
         if (tokens) await client.request("POST", "/api/auth/logout", { body: { refreshToken: tokens.refreshToken }, auth: false });
       } catch {
         // Offline sign-out still ends the session on this phone; the refresh token expires on its own.
       } finally {
-        await tokenStore.clear();
+        if (departing()) await tokenStore.clear();
       }
     },
 

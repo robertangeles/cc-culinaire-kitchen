@@ -177,6 +177,9 @@ function classifyCount(err: ApiError): Outcome | undefined {
 
 const sameCommand = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+/** Hears about one enqueue's own write: false as it starts, true once the phone has it. Held in memory only. */
+type OnWrite = (done: boolean) => void;
+
 export function createOutbox({ store, send, handlers = [], now, newId, getUserId }: OutboxDeps) {
   const registry = new Map<string, CommandHandler<unknown>>();
   registry.set(COUNT_TYPE, {
@@ -205,8 +208,10 @@ export function createOutbox({ store, send, handlers = [], now, newId, getUserId
   }
 
   const notify = () => listeners.forEach((l) => l());
-  async function put(entry: OutboxEntry<unknown>) {
+  async function put(entry: OutboxEntry<unknown>, onWrite?: OnWrite) {
+    onWrite?.(false);
     await store.put({ ...entry, updatedAt: now() } as OutboxEntry);
+    onWrite?.(true); // before the listeners, which may throw
     notify();
   }
   const find = async (id: string) => (await store.list()).find((e) => e.id === id);
@@ -318,9 +323,10 @@ export function createOutbox({ store, send, handlers = [], now, newId, getUserId
   });
 
   /** Save a command on the phone. Returns the entry, or null when it cancelled an unsent one (so nothing needs sending). */
-  function enqueueCommand<C>(type: string, command: C): Promise<OutboxEntry<C> | null> {
+  function enqueueCommand<C>(type: string, command: C, onWrite?: OnWrite): Promise<OutboxEntry<C> | null> {
+    // The account that asked, read now: the queue may get to this after another account has signed in.
+    const userId = getUserId();
     return locked(async () => {
-      const userId = getUserId();
       if (userId === null) throw new Error("You must be signed in to save this.");
       const handler = registry.get(type);
       if (!handler) throw new Error(`Unknown command type ${type}`);
@@ -332,7 +338,7 @@ export function createOutbox({ store, send, handlers = [], now, newId, getUserId
       const existing = entries.filter((e) => OPEN.includes(e.status)).at(-1);
       const append = async () => {
         const entry = fresh({ id: newId(), userId, createdAt: t }, handler, command, t);
-        await put(entry);
+        await put(entry, onWrite);
         return entry as OutboxEntry<C>;
       };
       if (!existing) return append();
@@ -349,7 +355,7 @@ export function createOutbox({ store, send, handlers = [], now, newId, getUserId
       const next = registry.get(folded.type) ?? handler;
       // A command on the wire keeps its place (its result sees the changed command and sends the new one next); an unsent one starts over.
       const entry: OutboxEntry<unknown> = sending ? { ...existing, command: folded.command } : fresh(existing, next, folded.command, t);
-      await put({ ...entry, createdAt: existing.createdAt });
+      await put({ ...entry, createdAt: existing.createdAt }, onWrite);
       return entry as OutboxEntry<C>;
     });
   }
@@ -358,8 +364,8 @@ export function createOutbox({ store, send, handlers = [], now, newId, getUserId
     enqueueCommand,
 
     /** Save a count on the phone. The newest number for an item in an area replaces the older entry, even one being sent. */
-    async enqueue(command: SaveLineCommand): Promise<OutboxEntry> {
-      return (await enqueueCommand(COUNT_TYPE, command))!;
+    async enqueue(command: SaveLineCommand, onWrite?: OnWrite): Promise<OutboxEntry> {
+      return (await enqueueCommand(COUNT_TYPE, command, onWrite))!;
     },
 
     /** Send what is due, within the rate cap. Returns when to call again, or null when nothing is waiting. */

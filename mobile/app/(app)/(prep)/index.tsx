@@ -109,7 +109,7 @@ export default function Prep() {
                   const dishes = dishesOf(row);
                   const facts = [row.station, row.prepTimeMinutes ? `${row.prepTimeMinutes} min` : null].filter(Boolean).join(" · ");
                   return (
-                    <View key={row.prepTaskId} style={[{ paddingVertical: space.md, paddingHorizontal: space.lg, gap: space.xs, opacity: done || skipped ? 0.7 : 1 }, rowDivider(index, c.border)]}>
+                    <View key={row.prepTaskId} style={[{ paddingVertical: space.md, paddingHorizontal: space.lg, gap: space.xs }, rowDivider(index, c.border)]}>
                       <Pressable
                         accessibilityRole="checkbox"
                         accessibilityLabel={`${row.ingredientName}, ${quantityText(row.quantityNeeded, row.unit)}`}

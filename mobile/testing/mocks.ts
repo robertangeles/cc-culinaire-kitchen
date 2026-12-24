@@ -8,6 +8,8 @@ export const focusEffects = new Set<() => void>();
 export const returnToScreen = () => focusEffects.forEach((run) => run());
 /** Whether the mounted screens are in view. A test sets it false for a screen left mounted behind another tab. */
 export const screenFocus = { current: true };
+/** Committed navigator state as callbacks read it: `searchParams` may move on before any redraw. */
+export const navigationMock = { isFocused: () => screenFocus.current, getState: () => ({ routes: [{ key: "screen", params: searchParams.current }] }) };
 
 /** The session as screens see it: tests set `sessionState.current` and inspect `sessionMock`. */
 export const sessionMock = { signIn: vi.fn(), signInWithGoogle: vi.fn(), signInWithApple: vi.fn(), submitCode: vi.fn(), chooseLocation: vi.fn(), changeLocation: vi.fn(), cancelChangeLocation: vi.fn(), signOut: vi.fn() };

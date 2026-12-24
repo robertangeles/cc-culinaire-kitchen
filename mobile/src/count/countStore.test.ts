@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { createCountStore } from "./countStore";
+import { createCountStore, SaveUnknownError } from "./countStore";
 import { createOutbox, type OutboxEntry, type OutboxStore } from "../outbox/outbox";
 import { ApiError } from "../api/client";
 import type { ActiveSession, AreaSheet, CountApi } from "./countApi";
@@ -33,7 +33,7 @@ function setup(over: Partial<Mocks> = {}) {
   const outbox = createOutbox({ store, send: async () => {}, now: () => 1000 + n, newId: () => `e${++n}`, getUserId: () => mine });
   const kick = vi.fn();
   const counts = createCountStore({ api: api as unknown as CountApi, kv, outbox, getUserId: () => mine, locationId: "L1", kick });
-  return { counts, api, outbox, kick, kv, keys, rows };
+  return { counts, api, outbox, kick, kv, keys, rows, store };
 }
 const state = (c: ReturnType<typeof setup>["counts"]) => c.getSnapshot();
 
@@ -121,6 +121,32 @@ describe("counting", () => {
     expect(counts.answers("Bar").get("i1")).toMatchObject({ rawQty: 4, saveState: "accepted" });
     await counts.saveCount("Bar", { ingredientId: "i1", ingredientName: "Shiraz", rawQty: 6, countedUnit: "kg" });
     expect(counts.answers("Bar").get("i1")).toMatchObject({ rawQty: 6, saveState: "saved_on_phone" });
+  });
+
+  // Resolved means queued, rejected means nothing was written, SaveUnknownError means unconfirmed.
+  const shiraz = { ingredientId: "i1", ingredientName: "Shiraz", rawQty: 6, countedUnit: "kg" };
+  const broken = () => { throw new Error("broken"); };
+  const ready = async () => { const h = setup(); await h.counts.refresh(); return h; };
+
+  it("resolves and kicks the sender when only the reload after the write fails", async () => {
+    const h = await ready();
+    vi.spyOn(h.outbox, "otherAccountPending").mockResolvedValueOnce(0) /* the listener's reload, then Save's own */.mockRejectedValueOnce(new Error("read failed"));
+    await h.counts.saveCount("Bar", shiraz);
+    expect([h.rows.size, h.kick.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it("resolves when a listener throws after the write", async () => {
+    const h = await ready();
+    h.outbox.subscribe(broken);
+    await h.counts.saveCount("Bar", shiraz);
+    expect([h.rows.size, h.kick.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it("says the outcome is unknown when the write starts and rejects", async () => {
+    const h = await ready();
+    vi.spyOn(h.rows, "set").mockImplementationOnce(broken);
+    await expect(h.counts.saveCount("Bar", shiraz)).rejects.toBeInstanceOf(SaveUnknownError);
+    expect(h.kick).not.toHaveBeenCalled();
   });
 });
 

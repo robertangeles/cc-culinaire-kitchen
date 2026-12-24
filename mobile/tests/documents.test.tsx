@@ -9,6 +9,7 @@ import type { ComplianceApi } from "../src/compliance/complianceApi";
 import { createDocumentStore } from "../src/compliance/documentStore";
 import { DocumentsContextProvider } from "../src/compliance/DocumentsProvider";
 import { memoryCache, routerMock, searchParams, sessionState } from "../testing/mocks";
+import { holdRow } from "../testing/held";
 
 const picker = vi.hoisted(() => ({ requestCameraPermissionsAsync: vi.fn(), launchCameraAsync: vi.fn(), launchImageLibraryAsync: vi.fn(), UIImagePickerPreferredAssetRepresentationMode: { Compatible: "compatible" } }));
 vi.mock("expo-image-picker", () => picker);
@@ -304,4 +305,9 @@ describe("tablet width", () => {
     const { container } = await open(<Page />, [doc()]);
     await vi.waitFor(() => expect([...container.querySelectorAll("div")].some((d) => getComputedStyle(d).maxWidth === "560px")).toBe(true));
   });
+});
+
+it("a held certificate row draws the outline (#5321)", async () => {
+  await open(<Documents />, [doc()]);
+  await holdRow(screen.getByRole("button", { name: /^RSA, / }));
 });

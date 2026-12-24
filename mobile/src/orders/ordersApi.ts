@@ -30,6 +30,14 @@ const INV = "/api/inventory";
 /** The server's most rows a page. */
 export const PAGE = 50;
 
+/** What the phone sends of `CreateSupplierSchema`. A blank contact field is left out: the server refuses an empty email. */
+export interface NewSupplier {
+  supplierName: string;
+  contactName?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+}
+
 export interface CreditBody {
   /** Made on the phone, so a repeat after a lost reply answers the note it made the first time. */
   creditNoteId: string;
@@ -87,6 +95,10 @@ export function createOrdersApi(client: ApiClient) {
 
     suppliers(): Promise<SupplierOption[]> {
       return client.request("GET", `${INV}/suppliers`, { schema: SupplierListSchema });
+    },
+    /** Contact details: `isCurrent` keeps them with the sign-in that typed them, through a token refresh and retry. */
+    async createSupplier(body: NewSupplier, isCurrent: () => boolean): Promise<void> {
+      await client.request("POST", `${INV}/suppliers`, { body, isCurrent });
     },
     /** Items at or below par at this location, by preferred supplier. */
     async suggestions(locationId: string): Promise<SuggestionBlock[]> {

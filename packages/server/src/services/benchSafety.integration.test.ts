@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import { config } from "dotenv";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -226,10 +226,19 @@ describe.skipIf(!RUN)("bench report, block and moderation — real routes, socke
       const b = await connect(amir);
       const c = await connect(cara);
       for (const x of [a, b, c]) await join(x, `org_${orgA}`);
+      // Wait for the events, not a fixed time: a slow database write can outlast any sleep.
+      const reactionEvents = (count: number) =>
+        vi.waitFor(() => {
+          for (const [who, x] of [["anna", a], ["cara", c]] as const) {
+            const got = x.of("bench:reaction:updated");
+            expect(got.length, `${who}, reaction ${count}, message ${msg.messageId}: ${JSON.stringify(got)}`).toBeGreaterThanOrEqual(count);
+          }
+        }, { timeout: 5000 });
       b.socket.emit("bench:reaction:add", { messageId: msg.messageId, emoji: "fire" });
-      await settle();
+      await reactionEvents(1);
       c.socket.emit("bench:reaction:add", { messageId: msg.messageId, emoji: "fire" });
-      await settle();
+      await reactionEvents(2);
+      await settle(); // then give an unwanted extra event time to show up
 
       expect(a.of("bench:reaction:updated")).toEqual([
         { messageId: msg.messageId, reactions: [] },
