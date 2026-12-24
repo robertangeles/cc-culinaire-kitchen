@@ -456,8 +456,7 @@ export async function removeMember(organisationId: number, targetUserId: number)
 
 /** Regenerate the join key for an organisation (org admins only). */
 export async function regenerateJoinKey(userId: number, organisationId: number) {
-  const org = await getOrganisation(organisationId);
-  if (!org) throw new Error("Organisation not found.");
+  // Decide first (CK-ORG-01): a missing organisation holds no membership, and both are refused alike.
   const membership = await getMembership(userId, organisationId);
   if (!membership || membership.role !== "admin") {
     throw new Error("Only organisation admins can regenerate the join key.");

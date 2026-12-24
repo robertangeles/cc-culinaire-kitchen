@@ -19,7 +19,7 @@ import {
   handleRemoveMember,
   handleOrganisationLogoUpload,
 } from "../controllers/organisationController.js";
-import { getMembership } from "./organisationService.js";
+import { getMembership, regenerateJoinKey } from "./organisationService.js";
 import { getUserLocationContext } from "./locationContextService.js";
 import { createStoreLocation } from "./storeLocationService.js";
 import * as s from "../db/schema.js";
@@ -513,6 +513,13 @@ describe.skipIf(process.env.TENANT_IT !== "1")("current membership (real DB)", (
       ),
     ).toBe(false);
     await db.delete(s.userStoreLocation).where(eq(s.userStoreLocation.userId, id));
+  });
+
+  it("rotates the join key only after the admin check, refusing a missing organisation the same way", async () => {
+    const member = await actor([[primary, "member"]]);
+    for (const target of [primary, 2_000_000_000])
+      expect(await readsProtected(() => expect(regenerateJoinKey(member, target)).rejects.toThrow(/admin/))).toBe(false);
+    expect(await regenerateJoinKey(await actor([[primary, "admin"]]), primary)).toMatch(/^CULINAIRE-/);
   });
 
   it("denies every account that is not active, on the next decision", async () => {
