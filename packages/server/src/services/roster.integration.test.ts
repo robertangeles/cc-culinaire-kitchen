@@ -63,6 +63,10 @@ function addDays(dateStr: string, days: number): string {
 }
 
 const TODAY = new Date().toISOString().slice(0, 10);
+const FIXTURE_YEAR = Number(TODAY.slice(0, 4));
+const NEW_YEARS_DAY = `${FIXTURE_YEAR}-01-01`;
+// Ordinary publish and consent tests must not land on a seeded VIC holiday.
+const ORDINARY_DAY = `${FIXTURE_YEAR}-07-15`;
 
 describe.skipIf(!RUN)("roster service (real DB)", () => {
   let orgA: number;
@@ -149,11 +153,8 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
       })
       .returning({ id: documentExpiryRule.documentExpiryRuleId });
 
-    // Loads VIC for the current year — every existing publishRoster test
-    // uses a TODAY-relative window, so this is enough for them to pass the
-    // fail-loud holiday-calendar gate without every test needing to seed its
-    // own row. The date itself is arbitrary EXCEPT that some tests below
-    // (the isPublicHoliday ones) specifically target Jan 1, so it can't move.
+    // Loads VIC for the fixture year. Ordinary publish tests need a loaded
+    // calendar, and the holiday tests specifically exercise Jan 1.
     //
     // onConflictDoNothing, not a plain insert: a real AU public holiday can
     // already occupy VIC/Jan-1 in a dev DB that's had the AU holiday seed
@@ -167,29 +168,23 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
       .insert(publicHoliday)
       .values({
         jurisdiction: "VIC",
-        holidayDate: `${new Date().getFullYear()}-01-01`,
+        holidayDate: NEW_YEARS_DAY,
         holidayName: `${tag} New Year's Day`,
-        loadedForYear: new Date().getFullYear(),
+        loadedForYear: FIXTURE_YEAR,
       })
       .onConflictDoNothing()
       .returning({ id: publicHoliday.publicHolidayId });
     publicHolidayId = insertedHoliday[0]?.id;
 
-    // Also load the PRIOR year — the isPublicHoliday test below targets Jan
-    // 1 and widens its publish window by addDays(-1) (same reason every
-    // other publishRoster test in this file widens: a shift's UTC instant
-    // can sit outside a tight from/to boundary). Dec 31 the year before
-    // still falls inside that window, so assertHolidayCalendarLoaded's
-    // per-year loop needs that year loaded too, or its own fail-loud gate
-    // blocks a test that isn't exercising the gap-check path at all. Same
-    // onConflictDoNothing reasoning as the current-year insert above.
+    // Explicit holiday cases publish across Dec 31 and Jan 1, so the
+    // calendar guard requires the prior year too. Reuse any existing row.
     const insertedPriorYearHoliday = await db
       .insert(publicHoliday)
       .values({
         jurisdiction: "VIC",
-        holidayDate: `${new Date().getFullYear() - 1}-01-01`,
+        holidayDate: `${FIXTURE_YEAR - 1}-01-01`,
         holidayName: `${tag} New Year's Day (prior year)`,
-        loadedForYear: new Date().getFullYear() - 1,
+        loadedForYear: FIXTURE_YEAR - 1,
       })
       .onConflictDoNothing()
       .returning({ id: publicHoliday.publicHolidayId });
@@ -282,14 +277,14 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
   });
 
   it("updateShift refuses to edit an already-Published shift", async () => {
-    const start = new Date();
+    const start = resolveVenueLocalToUtc(ORDINARY_DAY, "09:00", "Australia/Melbourne");
     const end = new Date(start.getTime() + 4 * 60 * 60 * 1000);
     const s = await createShift(
       orgA,
       { storeLocationId: locA, rosterRoleId: roleId, startDatetime: start.toISOString(), endDatetime: end.toISOString() },
       userA,
     );
-    await publishRoster(orgA, locA, addDays(TODAY, -1), addDays(TODAY, 1), userA);
+    await publishRoster(orgA, locA, ORDINARY_DAY, ORDINARY_DAY, userA);
 
     await expect(
       updateShift(orgA, s.shiftId, { endDatetime: new Date(start.getTime() + 8 * 60 * 60 * 1000).toISOString() }, userA),
@@ -333,14 +328,14 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
     // the s.114 consent gate runs, and it only ever touches Draft shifts.
     // Without this guard, assigning someone directly onto an already-
     // Published shift would skip consent checking entirely for that person.
-    const start = new Date();
+    const start = resolveVenueLocalToUtc(ORDINARY_DAY, "09:00", "Australia/Melbourne");
     const end = new Date(start.getTime() + 4 * 60 * 60 * 1000);
     const s = await createShift(
       orgA,
       { storeLocationId: locA, rosterRoleId: roleId, startDatetime: start.toISOString(), endDatetime: end.toISOString() },
       userA,
     );
-    const result = await publishRoster(orgA, locA, addDays(TODAY, -1), addDays(TODAY, 1), userA);
+    const result = await publishRoster(orgA, locA, ORDINARY_DAY, ORDINARY_DAY, userA);
     expect(result.publishedShiftIds).toContain(s.shiftId);
 
     await expect(assignStaff(orgA, s.shiftId, userA, userA)).rejects.toMatchObject({
@@ -582,7 +577,7 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
         })
         .returning({ id: complianceDocument.complianceDocumentId });
 
-      const start = new Date();
+      const start = resolveVenueLocalToUtc(ORDINARY_DAY, "09:00", "Australia/Melbourne");
       const end = new Date(start.getTime() + 4 * 60 * 60 * 1000);
       const shiftToHold = await createShift(
         orgA,
@@ -616,9 +611,7 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
       );
       await assignStaff(orgA, shiftToPublish.shiftId, userA, userA);
 
-      const from = addDays(TODAY, -1);
-      const to = addDays(TODAY, 1);
-      const result = await publishRoster(orgA, locA, from, to, userA);
+      const result = await publishRoster(orgA, locA, ORDINARY_DAY, ORDINARY_DAY, userA);
 
       expect(result.publishedShiftIds).toContain(shiftToPublish.shiftId);
       expect(result.publishedShiftIds).not.toContain(shiftToHold.shiftId);
@@ -647,7 +640,7 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
       storagePublicId: `${tag}-pub-audit1`,
       uploadedBy: userA,
     });
-    const start = new Date();
+    const start = resolveVenueLocalToUtc(ORDINARY_DAY, "09:00", "Australia/Melbourne");
     const end = new Date(start.getTime() + 4 * 60 * 60 * 1000);
     const s = await createShift(
       orgA,
@@ -656,7 +649,7 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
     );
     await assignStaff(orgA, s.shiftId, userA, userA);
 
-    await publishRoster(orgA, locA, addDays(TODAY, -1), addDays(TODAY, 1), userA);
+    await publishRoster(orgA, locA, ORDINARY_DAY, ORDINARY_DAY, userA);
 
     const [row] = await db
       .select()
@@ -694,7 +687,7 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
         storagePublicId: `${tag}-pub-award1`,
         uploadedBy: userA,
       });
-      const start = new Date();
+      const start = resolveVenueLocalToUtc(ORDINARY_DAY, "09:00", "Australia/Melbourne");
       const end = new Date(start.getTime() + 8 * 60 * 60 * 1000); // 8h shift, exceeds the 4h rule
       const s = await createShift(
         orgA,
@@ -703,7 +696,7 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
       );
       await assignStaff(orgA, s.shiftId, userA, userA);
 
-      const result = await publishRoster(orgA, locA, addDays(TODAY, -1), addDays(TODAY, 1), userA);
+      const result = await publishRoster(orgA, locA, ORDINARY_DAY, ORDINARY_DAY, userA);
 
       expect(result.publishedShiftIds).toContain(s.shiftId); // advisory only — never blocks
       const warning = result.awardWarnings.find((w) => w.shiftId === s.shiftId);
@@ -735,7 +728,7 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
       storagePublicId: `${tag}-pub-boundary1`,
       uploadedBy: userA,
     });
-    const toDate = addDays(TODAY, 1);
+    const toDate = addDays(ORDINARY_DAY, 1);
     // 23:00 on the venue's own `to` day (locA is Melbourne): a bare `to` date is a venue-local day, not UTC's.
     const start = resolveVenueLocalToUtc(toDate, "23:00", "Australia/Melbourne");
     const end = new Date(start.getTime() + 2 * 60 * 60 * 1000);
@@ -746,7 +739,7 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
     );
     await assignStaff(orgA, s.shiftId, userA, userA);
 
-    const result = await publishRoster(orgA, locA, TODAY, toDate, userA);
+    const result = await publishRoster(orgA, locA, ORDINARY_DAY, toDate, userA);
 
     expect(result.publishedShiftIds).toContain(s.shiftId);
     expect(result.heldShifts.find((h) => h.shiftId === s.shiftId)).toBeUndefined();
@@ -770,17 +763,17 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
   });
 
   it("publishRoster fails loud when the venue's jurisdiction+year holiday calendar isn't loaded", async () => {
-    // VIC/current-year is loaded (beforeAll); 2031 is not and never will be —
-    // fails before any shift is even queried, so no fixture shift is needed.
-    await expect(publishRoster(orgA, locA, "2031-01-01", "2031-01-02", userA)).rejects.toMatchObject({
+    // Use a year outside the seeded calendar, even when run in 2031.
+    const unloadedYear = FIXTURE_YEAR + 100;
+    await expect(publishRoster(orgA, locA, `${unloadedYear}-01-01`, `${unloadedYear}-01-02`, userA)).rejects.toMatchObject({
       name: "RosterError",
       statusCode: 409,
-      message: "Public holidays for VIC 2031 are not loaded.",
+      message: `Public holidays for VIC ${unloadedYear} are not loaded.`,
     });
   });
 
   it("publishRoster sets isPublicHoliday on a shift that falls on a loaded holiday date", async () => {
-    const holidayDate = `${new Date().getFullYear()}-01-01`; // seeded in beforeAll
+    const holidayDate = NEW_YEARS_DAY;
     // Explicit +11:00 (AEDT, always in effect on Jan 1) rather than a bare
     // local-format string — locA's ianaTimezone defaults to
     // Australia/Melbourne, and a bare string parses in the TEST RUNNER's
@@ -796,10 +789,7 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
       userA,
     );
 
-    // Wider than the single holiday day, matching the other publishRoster
-    // tests' addDays(-1)/addDays(1) window — startDatetime is parsed as
-    // local time while a bare date-only from/to boundary parses as UTC
-    // midnight, so a tight same-day window can miss the shift entirely.
+    // Include Dec 31 to exercise a publish window spanning both loaded years.
     const result = await publishRoster(orgA, locA, addDays(holidayDate, -1), addDays(holidayDate, 1), userA);
     expect(result.publishedShiftIds).toContain(s.shiftId);
 
@@ -808,14 +798,14 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
   });
 
   it("publishRoster respects a partial-day holiday's threshold — a shift ending before it is not a public holiday, one ending after it is", async () => {
-    const partialDate = `${new Date().getFullYear()}-12-24`;
+    const partialDate = `${FIXTURE_YEAR}-12-24`;
     [{ id: partialDayHolidayId }] = await db
       .insert(publicHoliday)
       .values({
         jurisdiction: "VIC",
         holidayDate: partialDate,
         holidayName: `${tag} Partial-day Eve`,
-        loadedForYear: new Date().getFullYear(),
+        loadedForYear: FIXTURE_YEAR,
         partialDayFromTime: "18:00",
       })
       .returning({ id: publicHoliday.publicHolidayId });
@@ -855,7 +845,7 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
   // CI), which would stop these shifts from actually landing on the
   // holiday date once read back through toVenueLocalDate.
   describe("public holiday consent", () => {
-    const holidayDate = `${new Date().getFullYear()}-01-01`; // seeded in beforeAll
+    const holidayDate = NEW_YEARS_DAY;
 
     async function createHolidayAssignment(userId: number) {
       const start = new Date(`${holidayDate}T09:00:00+11:00`);
@@ -870,8 +860,8 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
     }
 
     it("requestConsent rejects a shift that isn't on a loaded public holiday date", async () => {
-      const start = new Date(`${TODAY}T09:00:00+11:00`);
-      const end = new Date(`${TODAY}T17:00:00+11:00`);
+      const start = resolveVenueLocalToUtc(ORDINARY_DAY, "09:00", "Australia/Melbourne");
+      const end = resolveVenueLocalToUtc(ORDINARY_DAY, "17:00", "Australia/Melbourne");
       const s = await createShift(
         orgA,
         { storeLocationId: locA, rosterRoleId: roleId, startDatetime: start.toISOString(), endDatetime: end.toISOString() },
@@ -892,14 +882,14 @@ describe.skipIf(!RUN)("roster service (real DB)", () => {
       // (idx_public_holiday_unique is (jurisdiction, date) only) — this test's
       // own scenario is a made-up partial-day threshold, not real Boxing Day
       // behavior, so the date itself is arbitrary; Dec 27 is free.
-      const partialDate = `${new Date().getFullYear()}-12-27`;
+      const partialDate = `${FIXTURE_YEAR}-12-27`;
       const [{ id: holidayId }] = await db
         .insert(publicHoliday)
         .values({
           jurisdiction: "VIC",
           holidayDate: partialDate,
           holidayName: `${tag} Consent Partial-day`,
-          loadedForYear: new Date().getFullYear(),
+          loadedForYear: FIXTURE_YEAR,
           partialDayFromTime: "18:00",
         })
         .returning({ id: publicHoliday.publicHolidayId });
