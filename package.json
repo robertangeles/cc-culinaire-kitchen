@@ -13,7 +13,8 @@
     "tsc:check": "turbo run tsc:check",
     "test": "turbo run test --concurrency=1",
     "clean": "turbo run clean",
-    "check:reachability": "node scripts/check-reachability.mjs"
+    "check:reachability": "node scripts/check-reachability.mjs",
+    "verify": "pnpm run lint && pnpm run check:reachability && pnpm run tsc:check && pnpm run test && pnpm run build"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
